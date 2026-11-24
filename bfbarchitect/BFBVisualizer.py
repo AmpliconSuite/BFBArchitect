@@ -50,7 +50,7 @@ def parse_scores(file_dir, multiple = False):
         for line in f:
             if len(ans) >= 1 and multiple == False:
                 break
-            if line.startswith('Path'):
+            if line.startswith('Path='):
                 # create a dictionary to store line information
                 info = {}
                 for item in line.strip().split(';'):

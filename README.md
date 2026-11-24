@@ -286,3 +286,67 @@ BFBArchitect is developed and maintained by Bafna Lab at UC San Diego. Please ra
 
 ## License
 This project is is licensed under the BSD 3-Clause License - see the [LICENSE.txt](https://github.com/AmpliconSuite/BFBArchitect/blob/main/LICENSE) file for details
+
+### Read-supported paths in BAM mode
+
+BAM reconstruction now extracts ordered paths through the **final BFB segments**
+from primary/supplementary alignments and their `SA` tags. No new command-line
+argument is needed. Paths contain signed, one-based segment occurrences: for
+example, `2+,2-,2+` retains all three visits to segment 2. A path and its reverse
+complement represent the same evidence. Matching requires the full contiguous
+path in a linear reconstruction; it never wraps around the ends.
+
+The optimization has three priorities:
+
+1. Minimize the existing CN/foldback ILP objective.
+2. Among proven primary-optimal solutions, maximize the summed read support of
+   satisfied paths. Conflicting paths are soft evidence; they cannot worsen the
+   primary fit. A distinct path contributes its support once per reconstruction.
+3. For CBC, apply the existing deterministic tie-break among equally supported
+   solutions.
+
+CBC, Gurobi and MOSEK support this secondary objective. All optimization passes
+share the original solve time budget. If the primary optimum is not proved, the
+read tie-break is skipped. If the read optimization runs out of time, a warning
+is logged and the best available feasible incumbent is retained; optimal read
+support and completed CBC canonicalization are then not guaranteed. With no
+usable read paths, reconstruction follows the existing solver behavior.
+
+The initial extractor is deliberately conservative: it requires at least three
+segment occurrences, MAPQ at least `--min_mapq` (default 20), and at least 500
+matched bases at each alignment endpoint (weak segment overhangs are trimmed). Successive alignment query intervals may
+have at most 100 bases of gap or overlap. Low-quality alignments, matched bases
+outside the modeled segments, or larger query discontinuities break a chain.
+Secondary alignments are excluded. Matched CIGAR bases support segment visits;
+deletions/skips alone do not. Duplicate BAM records and `SA` entries are
+collapsed; each read name supports a distinct path at most once. A read can
+support different paths if its chain is broken into multiple usable pieces, so
+total path support is not necessarily a count of unique reads. Short segments
+and imperfect alignments can therefore leave little usable path evidence.
+
+The cycles file lists each constraint, its support and whether any reported
+reconstruction satisfies it. Each `Path=` line records its own exact
+`Path_constraints_satisfied`, `Read_path_support_satisfied`, and
+`Read_path_support_total`. These fields are recomputed from the emitted signed
+sequence. The existing `Score` calculation is unchanged; selected strings and
+therefore their downstream scores can change within a primary ILP tie.
+Visualization accepts the additional metadata. Graph-only reconstruction has
+no BAM evidence and keeps its existing behavior.
+
+For pre-segmented Python workflows, pass paths explicitly. Coordinates must be
+those of the **final** segments; native BFB segment endpoints are inclusive.
+Do not reuse paths after trimming or renumbering segments.
+
+```python
+from bfbarchitect import ReadPath, read_paths_from_bam, read_path_metrics, reconstruct_bfb
+
+# Or obtain these from an indexed BAM and your final segment list:
+# paths = read_paths_from_bam('reads.bam', segments, min_mapq=20,
+#                             min_overlap=500, max_query_gap=100)
+paths = [ReadPath((2, -2, 2), support=5)]
+strings, scores, multiplicity = reconstruct_bfb(
+    segments, cn, lf, rf, centromere_pos, solver='cbc', read_paths=paths)
+for sequence in strings:
+    print(read_path_metrics(sequence, paths))
+# Supply the same paths to write_bfb_cycles(..., read_paths=paths) for reporting.
+```
