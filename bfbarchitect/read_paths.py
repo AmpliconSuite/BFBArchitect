@@ -143,14 +143,23 @@ def _project_alignment(alignment, segments):
     """Project matched bases only; unmodeled matches form a chain barrier."""
     overlaps = Counter()
     position = alignment.start
+    intervals = segments.get(alignment.chrom, ())  # Sorted, disjoint intervals.
+    segment_index = 0
     for length, operation in re.findall(r'(\d+)([MIDNSHP=X])', alignment.cigar):
         length = int(length)
         if operation in 'M=X':
+            # Reference positions advance monotonically through the CIGAR.
+            # Avoid scanning every segment for each short match operation.
+            while segment_index < len(intervals) and intervals[segment_index][1] <= position:
+                segment_index += 1
+            cursor = segment_index
             covered = 0
-            for start, end, index in segments.get(alignment.chrom, ()):
+            while cursor < len(intervals) and intervals[cursor][0] < position+length:
+                start, end, index = intervals[cursor]
                 overlap = max(0, min(position+length, end)-max(position, start))
                 overlaps[index] += overlap
                 covered += overlap
+                cursor += 1
             if covered != length:
                 return None
         if operation in 'MDN=X':

@@ -116,6 +116,21 @@ class BamPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(read_paths_from_bam(self.make_bam(tmp,specs),segments),[ReadPath((-3,-2,-1))])
 
+    def test_cigar_projection_crosses_boundaries_and_skips_unmodeled_gaps(self):
+        segments={'chr1':[(1000,1100,1),(1100,1200,2),(1300,1400,3)]}
+        cases=[
+            (1050,'+','25M5I25M100M100D50M',[(1,50),(2,100),(3,50)]),
+            (1050,'-','25M5I25M100M100D50M',[(-3,50),(-2,100),(-1,50)]),
+            (1050,'+','150M',[(1,50),(2,100)]),
+            (1050,'+','151M',None),
+            (1200,'+','50D10M',None),
+            (1200,'+','100D10M',[(3,10)]),
+            (900,'+','110M',None),
+        ]
+        for start,strand,cigar,expected in cases:
+            with self.subTest(start=start,strand=strand,cigar=cigar):
+                self.assertEqual(_project_alignment(_alignment('chr1',start,strand,cigar,60),segments),expected)
+
     def test_overlapping_segments_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             bam = self.make_bam(tmp,[])
