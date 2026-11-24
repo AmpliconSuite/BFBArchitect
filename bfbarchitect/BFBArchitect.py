@@ -824,14 +824,23 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     l_bp, r_bp = [bp1 for (_, bp1, _) in segments], [bp2 for (_, _, bp2) in segments]
     lf, rf = [0 for _ in range(len(cn))], [0 for _ in range(len(cn))]
     for sv, count in SVs.items():
-        if sv.type == 'FBI':
-            flag1, flag2 = sv.is_in_region(region)
-            if sv.strand1 == '-' and flag1:
-                i = l_bp.index(sv.bp1)
-                lf[i] += round(2*count/normal_cov)
-            elif sv.strand1 == '+' and flag2:
-                i = r_bp.index(sv.bp2)
-                rf[i] += round(2*count/normal_cov)
+        if sv.type != 'FBI':
+            continue
+        flag1, flag2 = sv.is_in_region(region)
+        if sv.strand1 == '-' and flag1:
+            breakpoint, boundaries, counts, sv_chrom = sv.bp1, l_bp, lf, sv.chrom1
+        elif sv.strand1 == '+' and flag2:
+            breakpoint, boundaries, counts, sv_chrom = sv.bp2, r_bp, rf, sv.chrom2
+        else:
+            continue
+        if breakpoint not in boundaries:
+            if any(chrom == sv_chrom and start <= breakpoint <= end
+                   for chrom, start, end in segments):
+                raise ValueError(f'Foldback breakpoint {sv} lies inside a retained BFB segment but is not a segment boundary')
+            # Segmentation may trim a low-CN flank that still has called SVs.
+            logger.warning('Ignoring foldback outside retained BFB segments: %s', sv)
+            continue
+        counts[boundaries.index(breakpoint)] += round(2*count/normal_cov)
     read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq)
     solve_paths = _read_paths_for_solver(read_paths, len(segments), reverse_polarity)
     cn0, lf0, rf0 = cn[:], lf[:], rf[:]

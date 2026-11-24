@@ -1,0 +1,43 @@
+import logging
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import bfbarchitect.BFBArchitect as bfb
+from bfbarchitect.datatypes import SV
+
+
+class BamFoldbackBoundaryTests(unittest.TestCase):
+    def run_preprocessing(self, svs):
+        segments=[('chr1',1000,1999),('chr1',2000,2999)]
+        with tempfile.TemporaryDirectory() as directory:
+            prefix=str(Path(directory)/'test')
+            with patch.object(bfb,'create_logger',return_value=logging.getLogger('BFBArchitect')), \
+                    patch.object(bfb,'call_SVs',return_value=svs), \
+                    patch.object(bfb,'segment_region',return_value=(segments,[])), \
+                    patch.object(bfb,'get_coverage_and_rc',return_value=(20,10)), \
+                    patch.object(bfb,'read_paths_from_bam',return_value=[]), \
+                    patch.object(bfb,'_solve_bfb_ilp',return_value=([],0)) as solve:
+                bfb.reconstruct_bfb_from_bam('unused.bam','unused.cns','chr1:100-3999',prefix,
+                                             coverage=10,no_expansion=True,solver='cbc',centromere_dict={'chr1':0})
+            return solve
+
+    def test_trimmed_flank_foldbacks_do_not_crash_or_change_retained_counts(self):
+        retained_left=SV('chr1',1000,'-','chr1',1000,'-')
+        retained_right=SV('chr1',2999,'+','chr1',2999,'+')
+        excluded_left=SV('chr1',500,'-','chr1',500,'-')
+        excluded_right=SV('chr1',3500,'+','chr1',3500,'+')
+        with self.assertLogs('BFBArchitect',level='WARNING') as logs:
+            solve=self.run_preprocessing({retained_left:5,retained_right:10,excluded_left:20,excluded_right:20})
+        self.assertEqual(solve.call_args.args[1],[1.0,0.0])
+        self.assertEqual(solve.call_args.args[2],[0.0,2.0])
+        self.assertEqual(sum('outside retained BFB segments' in line for line in logs.output),2)
+
+    def test_missing_internal_left_boundary_still_raises(self):
+        with self.assertRaisesRegex(ValueError,'inside a retained BFB segment'):
+            self.run_preprocessing({SV('chr1',1500,'-','chr1',1500,'-'):5})
+
+    def test_missing_internal_right_boundary_still_raises(self):
+        with self.assertRaisesRegex(ValueError,'inside a retained BFB segment'):
+            self.run_preprocessing({SV('chr1',2500,'+','chr1',2500,'+'):5})
