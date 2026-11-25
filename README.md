@@ -319,7 +319,7 @@ have at most 100 bases of gap or overlap. Low-quality alignments, matched bases
 outside the modeled segments, or larger query discontinuities break a chain.
 Secondary alignments are excluded. Matched CIGAR bases support segment visits;
 deletions/skips alone do not. Duplicate BAM records and `SA` entries are
-collapsed; each read name supports a distinct path at most once. A read can
+collapsed by their reference/query spans. Actual BAM records take priority over approximate `SA` CIGARs; each read name supports a distinct path at most once. A read can
 support different paths if its chain is broken into multiple usable pieces, so
 total path support is not necessarily a count of unique reads. Short segments
 and imperfect alignments can therefore leave little usable path evidence.

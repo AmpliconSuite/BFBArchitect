@@ -84,6 +84,35 @@ class BamPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(read_paths_from_bam(self.make_bam(tmp,specs),self.segments),[ReadPath((-2,2,-2))])
 
+    def test_sa_gap_simplification_does_not_duplicate_middle_mapping(self):
+        sa = 'chr1,2001,-,1000S1000M1000S,60,0;chr1,2001,+,2000S1000M,60,0;'
+        specs = [
+            ('gap_cigar',2000,0,'1000M2000S',60,sa),
+            ('gap_cigar',2000,2064,'1000H500M10I10D490M1000H',60,None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(read_paths_from_bam(self.make_bam(tmp,specs),self.segments),[ReadPath((-2,2,-2))])
+
+    def test_full_bam_cigar_wins_over_simplified_sa_with_same_spans(self):
+        segments=[('chr1',1000,1999),('chr1',3000,3999),('chr1',4000,4999)]
+        # The earlier auxiliary record introduces an approximate SA CIGAR
+        # crossing an unmodeled gap. The full primary record skips that gap.
+        specs = [
+            ('prefer_record',500,2048,'3000S1000M',5,'chr1,1001,+,2000M1000D1000M1000S,60,0;'),
+            ('prefer_record',1000,0,'1000M1000D2000M1000S',60,None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(read_paths_from_bam(self.make_bam(tmp,specs),segments),[ReadPath((-3,-2,-1))])
+
+    def test_actual_record_mapq_wins_over_sa_metadata(self):
+        sa = 'chr1,2001,-,1000S1000M1000S,60,0;chr1,2001,+,2000S1000M,60,0;'
+        specs = [
+            ('actual_low_mapq',2000,0,'1000M2000S',60,sa),
+            ('actual_low_mapq',2000,2064,'1000H1000M1000H',5,None),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(read_paths_from_bam(self.make_bam(tmp,specs),self.segments),[])
+
     def test_filtering_never_bridges_untrusted_middle_alignment(self):
         good = 'chr1,2001,-,1000S1000M1000S,60,0;chr1,2001,+,2000S1000M,60,0;'
         specs = [

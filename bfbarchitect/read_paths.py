@@ -227,15 +227,17 @@ def read_paths_from_bam(bam_file, segments, min_mapq=20, min_overlap=500, max_qu
                                     continue
                                 ref, pos, strand, cigar, mapq, nm = entry.split(',')
                                 raw.append((ref, int(pos)-1, strand, cigar, int(mapq)))
-                        for fields in raw:
+                        for raw_index, fields in enumerate(raw):
                             alignment = _alignment(*fields)
-                            # Supplementary records often use hard clipping while
-                            # their SA entries use soft clipping for the same visit.
-                            core_cigar = re.sub(r'\d+[SH]', '', alignment.cigar)
-                            key = (alignment.chrom, alignment.start, alignment.strand,
-                                   alignment.query_start, alignment.query_end, core_cigar)
-                            if key not in grouped[name] or alignment.mapq > grouped[name][key].mapq:
-                                grouped[name][key] = alignment
+                            # SA tags may simplify internal gaps and clipping for
+                            # the same mapping. Deduplicate by reference/query
+                            # spans, preferring the actual BAM record's CIGAR.
+                            key = (alignment.chrom, alignment.start, alignment.end,
+                                   alignment.strand, alignment.query_start, alignment.query_end)
+                            is_record = raw_index == 0
+                            previous = grouped[name].get(key)
+                            if previous is None or (is_record, alignment.mapq) > (previous[1], previous[0].mapq):
+                                grouped[name][key] = (alignment, is_record)
                     except (ValueError, TypeError):
                         malformed.add(name)
         for name, alignments in grouped.items():
@@ -250,7 +252,7 @@ def read_paths_from_bam(bam_file, segments, min_mapq=20, min_overlap=500, max_qu
                     observed.add(min(path, reverse_path(path)))
                 block.clear()
 
-            for alignment in sorted(alignments.values(), key=lambda a: (a.query_start, a.query_end, a.chrom, a.start)):
+            for alignment in sorted((entry[0] for entry in alignments.values()), key=lambda a: (a.query_start, a.query_end, a.chrom, a.start)):
                 projected = _project_alignment(alignment, modeled) if alignment.mapq >= min_mapq else None
                 if projected:
                     # Small breakpoint overhangs must not become extra visits.
