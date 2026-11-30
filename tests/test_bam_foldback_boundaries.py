@@ -17,7 +17,6 @@ class BamFoldbackBoundaryTests(unittest.TestCase):
                     patch.object(bfb,'call_SVs',return_value=svs), \
                     patch.object(bfb,'segment_region',return_value=(segments,[])), \
                     patch.object(bfb,'get_coverage_and_rc',return_value=(20,10)), \
-                    patch.object(bfb,'read_paths_from_bam',return_value=[]), \
                     patch.object(bfb,'_solve_bfb_ilp',return_value=([],0)) as solve:
                 bfb.reconstruct_bfb_from_bam('unused.bam','unused.cns','chr1:100-3999',prefix,
                                              coverage=10,no_expansion=True,solver='cbc',centromere_dict={'chr1':0})

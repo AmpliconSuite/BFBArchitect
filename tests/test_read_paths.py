@@ -291,23 +291,37 @@ class BamPipelineTests(unittest.TestCase):
     make_bam = BamPathTests.make_bam
     # Exercise native BAM extraction -> real CBC -> cycles output. Only the
     # pre-existing SV/CN stages are fixed to make the primary tie reproducible.
-    def test_native_pipeline_uses_final_segments_and_writes_exact_support(self):
+    def test_native_pipeline_uses_read_paths_only_when_enabled(self):
         from bfbarchitect.datatypes import SV
         sa = 'chr1,2001,-,1000S1000M1000S,60,0;chr1,2001,+,2000S1000M,60,0;'
         sv = SV('chr1',2999,'+','chr1',2999,'+')
         with tempfile.TemporaryDirectory() as tmp:
             bam = self.make_bam(tmp,[('supported',2000,0,'1000M2000S',60,sa)])
-            output = str(Path(tmp)/'result')
-            with patch.object(bfb,'call_SVs',return_value={sv:5}), \
-                    patch.object(bfb,'segment_region',return_value=(self.segments,[])), \
-                    patch.object(bfb,'get_coverage_and_rc',side_effect=[(15,10),(20,10)]):
-                bfb.reconstruct_bfb_from_bam(str(bam),'unused.cns','chr1:1000-2999',output,
-                                             coverage=10,no_expansion=True,solver='cbc',threads=1,
-                                             centromere_dict={'chr1':0})
-            text = Path(output+'_cycles.txt').read_text()
-            self.assertIn('Segments=1+,2+,2-,2+;',text)
-            self.assertIn('Read_path_support_satisfied=1;Read_path_support_total=1',text)
-            self.assertIn('Score=4.0',text)
+            for enabled in (False, True):
+                with self.subTest(read_paths=enabled):
+                    output = str(Path(tmp) / ('enabled' if enabled else 'default'))
+                    argv = ['BFBArchitect.py', '--bam', str(bam), '--cns', 'unused.cns',
+                            '--region', 'chr1:1000-2999', '--output_prefix', output,
+                            '--coverage', '10', '--no_expansion', '--solver', 'cbc', '-t', '1']
+                    if enabled:
+                        argv.append('--read-paths')
+                    with patch('sys.argv', argv), \
+                            patch.object(bfb, 'build_centromere_dict', return_value={'chr1': 0}), \
+                            patch.object(bfb, 'call_SVs', return_value={sv: 5}), \
+                            patch.object(bfb, 'segment_region', return_value=(self.segments, [])), \
+                            patch.object(bfb, 'get_coverage_and_rc', side_effect=[(15, 10), (20, 10)]), \
+                            patch.object(bfb, 'read_paths_from_bam', wraps=read_paths_from_bam) as extract:
+                        bfb.main()
+                    text = Path(output + '_cycles.txt').read_text()
+                    if enabled:
+                        extract.assert_called_once()
+                        self.assertIn('Segments=1+,2+,2-,2+;', text)
+                        self.assertIn('Read_path_support_satisfied=1;Read_path_support_total=1', text)
+                        self.assertIn('Score=4.0', text)
+                    else:
+                        extract.assert_not_called()
+                        self.assertIn('Segments=1+,2+,2-,1-,1+,2+;', text)
+                        self.assertNotIn('Read_path_support_total', text)
 
 
 class CommercialSolverReadPathTests(unittest.TestCase):

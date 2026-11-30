@@ -749,7 +749,7 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
         if silent:
             logger.setLevel(old_level)
 
-def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False):
+def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False, *, use_read_paths=False):
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     log_file = f'{output_prefix}.log'
@@ -761,7 +761,8 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     logger.info(f'Command: python {Path(__file__).resolve()} --bam {bam_fn} --cns {cns_fn} --region {region} --output_prefix {output_prefix}' +
                  (' --segmentation' if segmentation else '') + (' --no-deletion' if not deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') + 
                  (' --multiple' if multiple else '') + (' --no_expansion' if no_expansion else '') + (f' --min_sv_cn {min_sv_cn}' if min_sv_cn != 0.75 else '') + 
-                 (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else ''))
+                 (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else '') +
+                 (' --read-paths' if use_read_paths else ''))
     normal_cov = get_normal_coverage(cns_fn, bam_fn) if coverage == None else coverage
     logger.info(f'Normal coverage: {normal_cov}')
     if min_sv_cn * normal_cov / 2 < 3:
@@ -841,7 +842,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
             logger.warning('Ignoring foldback outside retained BFB segments: %s', sv)
             continue
         counts[boundaries.index(breakpoint)] += round(2*count/normal_cov)
-    read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq)
+    read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq) if use_read_paths else []
     solve_paths = _read_paths_for_solver(read_paths, len(segments), reverse_polarity)
     cn0, lf0, rf0 = cn[:], lf[:], rf[:]
     solve_cn, solve_lf, solve_rf = cn[:], lf[:], rf[:]
@@ -1067,6 +1068,8 @@ def main():
     parser.add_argument("--cns", help="Path to a sorted cns file.", default=None)
     parser.add_argument("--region", help="The amplified region (chr:start-end). For --graph: process this specific region only.", default=None)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
+    parser.add_argument("--read-paths", action='store_true',
+                        help="Use BAM read paths to break reconstruction ties (default: off).")
     parser.set_defaults(deletion=True)
     parser.add_argument("--deletion", dest="deletion", action="store_true",
                         help="Enable deletion handling (default; retained for compatibility). "
@@ -1100,6 +1103,8 @@ def main():
         args.max_graph_segments = None
     centromere_dict = build_centromere_dict(args.centromere)
     if args.graph:
+        if args.read_paths:
+            parser.error("--read-paths requires BAM mode.")
         if args.whole_graph and args.region:
             parser.error("--whole_graph and --region are mutually exclusive.")
         parsed_region = _parse_region_string(args.region) if args.region else None
@@ -1111,7 +1116,7 @@ def main():
                            deletion=args.deletion,
                            reverse_polarity=args.reverse_polarity)
     elif args.bam and args.cns and args.region:
-        reconstruct_bfb_from_bam(args.bam, args.cns, args.region, args.output_prefix, args.segmentation, args.deletion, args.coverage, args.multiple, args.no_expansion, args.min_sv_cn, args.min_mapq, args.solver, centromere_dict, verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound, reverse_polarity=args.reverse_polarity)
+        reconstruct_bfb_from_bam(args.bam, args.cns, args.region, args.output_prefix, args.segmentation, args.deletion, args.coverage, args.multiple, args.no_expansion, args.min_sv_cn, args.min_mapq, args.solver, centromere_dict, verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound, reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths)
     else:
         parser.error("Provide either --graph or all of --bam, --cns, --region.")
 

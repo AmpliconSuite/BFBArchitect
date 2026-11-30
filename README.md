@@ -129,6 +129,7 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 
 ### Optional arguments (BAM mode)
 - --segmentation: Consider copy number variation when segmenting the amplicon region.
+- --read-paths: Use BAM-derived read paths as soft tie-breaking evidence for single-region or batch reconstruction (off by default).
 - --coverage <integer>: Sequencing coverage (if provided, estimating coverage from cns will be skipped)
 
 ### Optional arguments (deletion handling)
@@ -289,9 +290,11 @@ This project is is licensed under the BSD 3-Clause License - see the [LICENSE.tx
 
 ### Read-supported paths in BAM mode
 
-BAM reconstruction now extracts ordered paths through the **final BFB segments**
-from primary/supplementary alignments and their `SA` tags. No new command-line
-argument is needed. Paths contain signed, one-based segment occurrences: for
+Pass `--read-paths` to `BFBArchitect.py` in BAM mode or to `BFBArchitect-batch` to
+extract ordered paths through the **final BFB segments** from primary and
+supplementary alignments and their `SA` tags. By default, BAM runs skip read-path
+extraction. Python callers can enable it with `reconstruct_bfb_from_bam(..., use_read_paths=True)`.
+Paths contain signed, one-based segment occurrences: for
 example, `2+,2-,2+` retains all three visits to segment 2. A path and its reverse
 complement represent the same evidence. Matching requires the full contiguous
 path in a linear reconstruction; it never wraps around the ends.
