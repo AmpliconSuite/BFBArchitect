@@ -357,7 +357,9 @@ def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotati
         arm = 'p'
     else:
         arm = 'q'
-    for index_1, scores in enumerate(all_scores):
+    extension = '.pdf' if pdf else '.png'
+    numbered = pdf or len(all_scores) > 1
+    for index, scores in enumerate(all_scores, start=1):
         plt.clf()
         fig, ax = plt.subplots()
         fig.set_size_inches(4, 3.5)
@@ -394,9 +396,11 @@ def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotati
         # plt.annotate("Score = {score}".format(score = str(scores['Final_score'])[:4]),xy = (0.1,0.1),xycoords='axes fraction',fontsize=6)
         cell_line = output_prefix.split('/')[-1].split('_')[0]
         plt.title(cell_line+' '+str(chrom)+arm, fontsize=16)
-        plt.savefig(output_prefix+'_'+str(index_1+1)+('.pdf' if pdf else '.png'), dpi = 300, bbox_inches='tight')
+        suffix = f'_{index}' if numbered else ''
+        filename = f'{output_prefix}{suffix}{extension}'
+        plt.savefig(filename, dpi=300, bbox_inches='tight')
         plt.close()
-        logger.info('Saved figure to '+output_prefix+'_'+str(index_1+1)+('.pdf' if pdf else '.png'))
+        logger.info('Saved figure to %s', filename)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
