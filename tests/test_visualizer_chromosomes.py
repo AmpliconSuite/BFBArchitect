@@ -1,13 +1,18 @@
 import itertools
+import io
 import logging
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 
+import bfbarchitect.BFBArchitect as bfb
 import bfbarchitect.BFBVisualizer as viz
+from bfbarchitect import batch_run
 
 
 class VisualizerChromosomeTests(unittest.TestCase):
@@ -112,6 +117,60 @@ class VisualizerChromosomeTests(unittest.TestCase):
                 with patch.object(viz.plt, 'title', wraps=viz.plt.title) as title:
                     viz.visualize_BFB(cycles, graph, None, str(self.root / 'plot'), centromere=bed)
                 self.assertEqual(title.call_args.args[0], f'plot {graph_chrom}q')
+
+    def test_reconstruction_commands_render_default_png_with_expected_copy_number_track(self):
+        graph, cycles, companion, _, start, end = self.fixtures('7', '7')
+        cns = self.root / 'sample.cns'
+        cns.touch()
+        unpaired = self.root / 'unpaired.cns'
+        unpaired.touch()
+        explicit = self.root / 'explicit.cnr'
+        explicit.write_text(companion.read_text())
+
+        def write_outputs(*args, output_prefix=None, **kwargs):
+            prefix = output_prefix if output_prefix is not None else args[3]
+            Path(f'{prefix}_graph.txt').write_text(graph.read_text())
+            Path(f'{prefix}_cycles.txt').write_text(cycles.read_text())
+
+        cases = [
+            ('companion', bfb, cns, [], companion),
+            ('explicit', bfb, cns, ['--cnr', str(explicit)], explicit),
+            ('fallback', bfb, unpaired, [], None),
+            ('skip', bfb, cns, ['--no-plot'], None),
+            ('skip-explicit', bfb, cns, ['--no-plot', '--cnr', str(explicit)], explicit),
+            ('batch-companion', batch_run, cns, [], companion),
+            ('batch', batch_run, cns, ['--cnr', str(explicit)], explicit),
+        ]
+        for name, module, cns_file, flags, expected_cnr in cases:
+            with self.subTest(name=name):
+                prefix = self.root / name
+                argv = [name, '--bam', 'unused.bam', '--cns', str(cns_file),
+                        '--output_prefix', str(prefix), *flags]
+                foldback = SimpleNamespace(chrom1='7', bp1=start, bp2=end)
+                if module is batch_run:
+                    argv += ['--directory', 'unused']
+                    prefix = Path(f'{prefix}_amplicon1')
+                else:
+                    argv += ['--region', f'7:{start}-{end}']
+                self.close_plot_log()
+                with patch('sys.argv', argv), \
+                        patch.object(module, 'reconstruct_bfb_from_bam', side_effect=write_outputs) as reconstruct, \
+                        patch.object(batch_run, 'find_foldbacks', return_value=[foldback]), \
+                        redirect_stdout(io.StringIO()):
+                    module.main()
+                self.assertEqual(reconstruct.call_args.kwargs['cnr_fn'],
+                                 str(explicit) if '--cnr' in flags else None)
+                png = Path(f'{prefix}_1.png')
+                if '--no-plot' in flags:
+                    self.assertFalse(png.exists())
+                    continue
+                with png.open('rb') as handle:
+                    self.assertEqual(handle.read(8), b'\x89PNG\r\n\x1a\n')
+                log = Path(f'{prefix}_visualization.log').read_text()
+                if expected_cnr is not None:
+                    self.assertIn(f'--cnr {expected_cnr}', log)
+                else:
+                    self.assertNotIn('--cnr', log)
 
     def test_empty_cnr_match_reports_the_chromosome(self):
         graph, cycles, cnr, _, _, _ = self.fixtures('7', '8')

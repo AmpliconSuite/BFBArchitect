@@ -14,3 +14,5 @@ from bfbarchitect.graph_input import (
     subsect_graph_for_region,
     whole_graph_as_region,
 )
+
+from bfbarchitect.read_paths import ReadPath, read_paths_from_bam, read_path_metrics

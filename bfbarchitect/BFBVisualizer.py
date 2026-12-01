@@ -50,7 +50,7 @@ def parse_scores(file_dir, multiple = False):
         for line in f:
             if len(ans) >= 1 and multiple == False:
                 break
-            if line.startswith('Path'):
+            if line.startswith('Path='):
                 # create a dictionary to store line information
                 info = {}
                 for item in line.strip().split(';'):
@@ -324,11 +324,15 @@ def plot_structure(ax, score, segments_coordinates, max_y,max_x, foldbacks):
                 ax.annotate("", xy=(segments_coordinates[s]['start'],y + (rectangle_width/2) * max_y), xytext=(segments_coordinates[s]['start'] - arrow_length,y + (rectangle_width/2) * max_y), arrowprops=prop)
     ax.annotate('x'+str(score['Multiplicity']), xy = (ax.get_xlim()[1]-0.08*max_x, 0.90*ax.get_ylim()[1]),weight = 'bold',ha = 'center')
 
-def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotation=None, deletion=None, pdf=False, multiple=False, centromere=None):
+def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotation=None,
+                  deletion=None, pdf=False, multiple=False, centromere=None, *, centromere_dict=None):
     logger = create_logger('BFBVisualizer', f'{output_prefix}_visualization.log')
     logger.info(f'Command: python {Path(__file__).resolve()} --graph {graph_file} --cycle {cycle_file} --output_prefix {output_prefix}' + (f' --cnr {cnr_file}' if cnr_file else '') + (f' --deletion {deletion}' if deletion else '')
             + (f' --gene {gene_annotation}' if gene_annotation else '') + (f' --pdf' if pdf else ''))
     all_scores, seg_num = parse_scores(cycle_file, multiple=multiple)
+    if not all_scores:
+        logger.info('No reconstructed BFB sequences to plot.')
+        return
     segments_coordinates = parse_segment_coordinates(graph_file, seg_num)
     chrom , start , end = detect_start_end(segments_coordinates)
     foldbacks_coordinate = parse_foldback_coordinate(graph_file, segments_coordinates, chrom, start, end)
@@ -346,9 +350,10 @@ def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotati
         raise ValueError(f"No copy-number bins for chromosome {chrom!r} in the plotted region")
     plot_span = genomic_plot_span(segments_coordinates, x_ranges)
     arm = ''
-    centromere_dict = {_chrom_key(name): position for name, position
-                       in build_centromere_dict(centromere).items()}
-    if max(x) < centromere_dict.get(_chrom_key(chrom), 0):
+    if centromere_dict is None:
+        centromere_dict = build_centromere_dict(centromere)
+    centromeres = {_chrom_key(name): position for name, position in centromere_dict.items()}
+    if max(x) < centromeres.get(_chrom_key(chrom), 0):
         arm = 'p'
     else:
         arm = 'q'

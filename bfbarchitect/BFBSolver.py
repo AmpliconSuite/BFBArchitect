@@ -2,6 +2,11 @@ import logging
 import sys
 import time as _time
 
+if __package__:
+    from bfbarchitect.read_paths import normalize_read_paths, add_read_path_model, read_path_metrics
+else:
+    from read_paths import normalize_read_paths, add_read_path_model, read_path_metrics
+
 LOGGER = logging.getLogger('BFBArchitect')
 
 def _build_bfb_string(consecutive_sequences):
@@ -111,13 +116,54 @@ def _canonical_cbc_sequences(model, cs, objective, objective_value, deadline, ma
     return incumbent
 
 
-def reconstruct_BFB_cbc(C, L, R, start, max_time=900, max_threads=8):
+def _read_path_cbc(model, cs, paths, initial, objective, objective_value, deadline, threads):
+    from pulp import lpSum, PulpSolverError
+
+    incumbent = _cbc_sequences(cs)
+    if deadline is not None and deadline <= _time.monotonic():
+        LOGGER.warning('CBC time budget exhausted before read-path tie-break.')
+        return incumbent, False
+
+    def constrain(terms, sense, rhs, name):
+        expression = lpSum(coef * var for coef, var in terms)
+        model.addConstraint(expression == rhs if sense == 'eq' else expression >= rhs, name)
+
+    weighted = add_read_path_model(cs, paths, initial,
+                                  lambda name: _add_variable(model, name, cat='Binary'), constrain)
+    if not weighted:
+        return incumbent, True
+    model.addConstraint(objective <= objective_value + 1e-7, 'read_primary_objective')
+    support = lpSum(coef * var for coef, var in weighted)
+    model.setObjective(-support)
+    remaining = None if deadline is None else deadline - _time.monotonic()
+    if remaining is not None and remaining <= 0:
+        LOGGER.warning('CBC time budget exhausted while building read-path constraints.')
+        return incumbent, False
+    try:
+        result = _solve_cbc(model, remaining, threads, deadline)
+    except PulpSolverError:
+        LOGGER.warning('CBC read-path tie-break failed; returning the primary incumbent.')
+        return incumbent, False
+    if _cbc_has_solution(model, result):
+        candidate = _cbc_sequences(cs)
+        score = lambda seqs: read_path_metrics(_build_bfb_string(seqs), paths)['support_satisfied']
+        if score(candidate) >= score(incumbent):
+            incumbent = candidate
+    if not _cbc_is_optimal(model, result):
+        LOGGER.warning('CBC read-path tie-break did not finish; returning the best available read-supported incumbent.')
+        return incumbent, False
+    model.addConstraint(support == round(support.value()), 'read_optimal_support')
+    return incumbent, True
+
+
+def reconstruct_BFB_cbc(C, L, R, start, max_time=900, max_threads=8, read_paths=None):
     """Reconstruct a canonical optimal CBC sequence within max_time.
 
     A time-limited solve can return an incumbent without a canonical guarantee.
     """
     from pulp import LpMinimize, LpProblem, lpSum
 
+    read_paths = normalize_read_paths(read_paths, len(C))
     model = LpProblem(name="BFB_reconstruction", sense=LpMinimize)
 
     T = round(max(sum(L) + sum(R) + 1, max(C)))
@@ -270,14 +316,21 @@ def reconstruct_BFB_cbc(C, L, R, start, max_time=900, max_threads=8):
     objective_value = objective.value()
     consecutive_sequences = _cbc_sequences(cs)
     if _cbc_is_optimal(model, result):
-        consecutive_sequences = _canonical_cbc_sequences(
-            model, cs, objective, objective_value, deadline, max_threads)
+        canonical = True
+        if read_paths:
+            initial = list(range(1, segment_num+1)) if start > 0 else list(range(-segment_num, 0))
+            consecutive_sequences, canonical = _read_path_cbc(
+                model, cs, read_paths, initial, objective, objective_value, deadline, max_threads)
+        if canonical:
+            consecutive_sequences = _canonical_cbc_sequences(
+                model, cs, objective, objective_value, deadline, max_threads)
     else:
         LOGGER.warning('CBC did not prove the primary objective optimal; skipping deterministic tie-break.')
     return _build_bfb_string(consecutive_sequences), objective_value
 
 def reconstruct_BFB_gurobi(C, L, R, start, max_time=900, max_threads=8, pool_solutions=50,
-                            log_file=None, verbose=False, score_fn=None, min_lp_bound=None):
+                            log_file=None, verbose=False, score_fn=None, min_lp_bound=None, read_paths=None):
+    read_paths = normalize_read_paths(read_paths, len(C))
     import gurobipy as gp
     from gurobipy import GRB
     # Build model with a configured environment so Gurobi messages go to log and/or stdout as requested
@@ -290,6 +343,9 @@ def reconstruct_BFB_gurobi(C, L, R, start, max_time=900, max_threads=8, pool_sol
     m = gp.Model("BFB_reconstruction", env=env)
     m.Params.TimeLimit = max_time
     m.Params.Threads = max_threads
+    if read_paths:
+        m.Params.MIPGap = 0
+        m.Params.MIPGapAbs = 0
 
     # Solution pool settings
     # Mode 2 searches for multiple solutions; PoolSolutions caps how many are kept.
@@ -503,6 +559,8 @@ def reconstruct_BFB_gurobi(C, L, R, start, max_time=900, max_threads=8, pool_sol
         except Exception as e:
             LOGGER.warning(f"  [callback error] where={where}: {e}")
 
+    # All primary and read-path solves share one time budget.
+    deadline = None if max_time is None else _time.monotonic() + max_time
     # Optimize and collect solution pool
     if score_fn is not None or verbose or min_lp_bound is not None:
         m.optimize(_callback)
@@ -512,7 +570,7 @@ def reconstruct_BFB_gurobi(C, L, R, start, max_time=900, max_threads=8, pool_sol
     if _terminated_early[0]:
         return [], None
 
-    if m.Status not in [GRB.OPTIMAL, GRB.INTERRUPTED, GRB.TIME_LIMIT]:
+    if not m.SolCount or m.Status not in [GRB.OPTIMAL, GRB.INTERRUPTED, GRB.TIME_LIMIT]:
         # Return empty if infeasible/unbounded etc.
         return [], None
 
@@ -545,9 +603,48 @@ def reconstruct_BFB_gurobi(C, L, R, start, max_time=900, max_threads=8, pool_sol
                 solutions.append(BFB_list)
                 BFB_strings.add(BFB_string)
 
+    if read_paths and m.Status == GRB.OPTIMAL:
+        score = lambda seq: read_path_metrics(seq, read_paths)['support_satisfied']
+        best_support = max(map(score, solutions))
+        solutions = [seq for seq in solutions if score(seq) == best_support]
+        if deadline is not None and deadline <= _time.monotonic():
+            LOGGER.warning('Gurobi time budget exhausted before read-path tie-break.')
+            return solutions, obj_value
+        initial = list(range(1, segment_num+1)) if start > 0 else list(range(-segment_num, 0))
+
+        def constrain(terms, sense, rhs, name):
+            expression = gp.quicksum(coef * var for coef, var in terms)
+            m.addConstr(expression == rhs if sense == 'eq' else expression >= rhs, name=name)
+
+        weighted = add_read_path_model(cs, read_paths, initial,
+                                      lambda name: m.addVar(vtype=GRB.BINARY, name=name), constrain)
+        remaining = None if deadline is None else deadline - _time.monotonic()
+        if weighted and (remaining is None or remaining > 0):
+            m.addConstr(obj <= obj_value + 1e-7, name='read_primary_objective')
+            m.setObjective(gp.quicksum(coef * var for coef, var in weighted), GRB.MAXIMIZE)
+            if remaining is not None:
+                m.Params.TimeLimit = remaining
+            m.optimize()  # Primary-objective callbacks do not apply to read support.
+            if m.SolCount:
+                candidates = []
+                for si in range(m.SolCount):
+                    m.Params.SolutionNumber = si
+                    if abs(m.PoolObjVal - m.ObjVal) < 1e-7:
+                        candidate = extract_BFB_string(si)
+                        if candidate not in candidates:
+                            candidates.append(candidate)
+                if candidates and score(candidates[0]) >= best_support:
+                    solutions = candidates
+            if m.Status != GRB.OPTIMAL:
+                LOGGER.warning('Gurobi read-path tie-break did not finish; returning the best available incumbent.')
+        elif weighted:
+            LOGGER.warning('Gurobi time budget exhausted before read-path tie-break.')
+    elif read_paths:
+        LOGGER.warning('Gurobi did not prove the primary objective optimal; skipping read-path tie-break.')
     return solutions, obj_value
 
-def reconstruct_BFB_mosek(C, L, R, start, max_time=900, max_threads=8, log_file=None, verbose=False):
+def reconstruct_BFB_mosek(C, L, R, start, max_time=900, max_threads=8, log_file=None, verbose=False, read_paths=None):
+    read_paths = normalize_read_paths(read_paths, len(C))
     import mosek
     from mosek.fusion import Model, Domain, Expr, ObjectiveSense
     """
@@ -581,6 +678,9 @@ def reconstruct_BFB_mosek(C, L, R, start, max_time=900, max_threads=8, log_file=
     
     # Set time limit (in seconds)
     m.setSolverParam("optimizerMaxTime", float(max_time))
+    if read_paths:
+        m.setSolverParam("mioTolRelGap", 0.0)
+        m.setSolverParam("mioTolAbsGap", 0.0)
     
     # Set number of threads
     m.setSolverParam("numThreads", max_threads)
@@ -781,6 +881,7 @@ def reconstruct_BFB_mosek(C, L, R, start, max_time=900, max_threads=8, log_file=
     # Solve
     # ============================================================
     
+    deadline = None if max_time is None else _time.monotonic() + max_time
     m.solve()
     obj_value = m.primalObjValue()
     
@@ -805,6 +906,44 @@ def reconstruct_BFB_mosek(C, L, R, start, max_time=900, max_threads=8, log_file=
             segment = [-x for x in range(j, i - 1, -1)]
         BFB_string += segment
     
+    if read_paths:
+        from mosek.fusion import SolutionStatus
+        if m.getPrimalSolutionStatus() == SolutionStatus.Optimal:
+            if deadline is not None and deadline <= _time.monotonic():
+                LOGGER.warning('MOSEK time budget exhausted before read-path tie-break.')
+                return [BFB_string], obj_value
+
+            def constrain(terms, sense, rhs, name):
+                expression = Expr.add([Expr.mul(float(coef), var) for coef, var in terms])
+                domain = Domain.equalsTo(float(rhs)) if sense == 'eq' else Domain.greaterThan(float(rhs))
+                m.constraint(name, expression, domain)
+
+            initial = list(range(1, segment_num+1)) if start > 0 else list(range(-segment_num, 0))
+            weighted = add_read_path_model(cs, read_paths, initial,
+                                          lambda name: m.variable(name, Domain.binary()), constrain)
+            remaining = None if deadline is None else deadline - _time.monotonic()
+            if weighted and (remaining is None or remaining > 0):
+                m.constraint('read_primary_objective', Expr.add(obj_terms), Domain.lessThan(obj_value+1e-7))
+                support = Expr.add([Expr.mul(float(coef), var) for coef, var in weighted])
+                m.objective('read_support', ObjectiveSense.Maximize, support)
+                if remaining is not None:
+                    m.setSolverParam('optimizerMaxTime', float(remaining))
+                try:
+                    m.solve()
+                    if m.getPrimalSolutionStatus() in (SolutionStatus.Optimal, SolutionStatus.Feasible):
+                        seqs = [tuple(map(int, key.split('_'))) for key, var in cs.items() if var.level()[0] > 0.5]
+                        candidate = _build_bfb_string(seqs)
+                        score = lambda seq: read_path_metrics(seq, read_paths)['support_satisfied']
+                        if score(candidate) >= score(BFB_string):
+                            BFB_string = candidate
+                    if m.getPrimalSolutionStatus() != SolutionStatus.Optimal:
+                        LOGGER.warning('MOSEK read-path tie-break did not finish; returning the best available incumbent.')
+                except mosek.fusion.SolutionError:
+                    LOGGER.warning('MOSEK read-path tie-break has no solution; returning the primary incumbent.')
+            elif weighted:
+                LOGGER.warning('MOSEK time budget exhausted before read-path tie-break.')
+        else:
+            LOGGER.warning('MOSEK did not prove the primary objective optimal; skipping read-path tie-break.')
     return [BFB_string], obj_value
 
 def check_BFB_string(string):

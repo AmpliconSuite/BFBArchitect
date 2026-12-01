@@ -1,5 +1,6 @@
 import argparse
 import logging
+import math
 import os
 import time
 import pandas as pd
@@ -8,12 +9,14 @@ from collections import defaultdict
 from pathlib import Path
 
 if __package__:
+    from bfbarchitect.read_paths import ReadPath, normalize_read_paths, read_paths_from_bam, read_path_metrics
     from bfbarchitect._version import __version__
     from bfbarchitect.SVCaller import call_SVs
     from bfbarchitect.BFBSolver import reconstruct_BFB_cbc, reconstruct_BFB_gurobi, reconstruct_BFB_mosek, check_BFB_string, print_BFB_string
     from bfbarchitect.datatypes import CHR_CENTRO, build_centromere_dict
     from bfbarchitect.utils import create_logger, get_normal_coverage, get_coverage_and_rc, get_chrom_length
 else:  # run directly as a script from a source checkout
+    from read_paths import ReadPath, normalize_read_paths, read_paths_from_bam, read_path_metrics
     from _version import __version__
     from SVCaller import call_SVs
     from BFBSolver import reconstruct_BFB_cbc, reconstruct_BFB_gurobi, reconstruct_BFB_mosek, check_BFB_string, print_BFB_string
@@ -525,8 +528,10 @@ def _resolve_solver(solver, logger, warn=True):
 
 def _solve_bfb_ilp(cn_scaled, lf_scaled, rf_scaled, start_segment, solver, multiple,
                    threads=8, log_file=None, verbose=False, score_fn=None,
-                   min_lp_bound=25, auto_solver=False, warn=True):
+                   min_lp_bound=25, auto_solver=False, warn=True, read_paths=None):
     logger = logging.getLogger('BFBArchitect')
+
+    read_kwargs = {'read_paths': read_paths} if read_paths else {}
 
     def _run(cur_solver):
         if multiple and cur_solver != 'gurobi' and warn:
@@ -541,15 +546,15 @@ def _solve_bfb_ilp(cn_scaled, lf_scaled, rf_scaled, start_segment, solver, multi
                 cn_scaled, lf_scaled, rf_scaled, start_segment,
                 pool_solutions=pool_solutions, max_threads=threads,
                 log_file=log_file, verbose=verbose, score_fn=score_fn,
-                min_lp_bound=min_lp_bound)
+                min_lp_bound=min_lp_bound, **read_kwargs)
         if cur_solver == 'mosek':
             return reconstruct_BFB_mosek(
                 cn_scaled, lf_scaled, rf_scaled, start_segment,
-                max_threads=threads, log_file=log_file, verbose=verbose)
+                max_threads=threads, log_file=log_file, verbose=verbose, **read_kwargs)
 
         BFB_string, obj_val = reconstruct_BFB_cbc(
             cn_scaled, lf_scaled, rf_scaled, start_segment,
-            max_threads=threads)
+            max_threads=threads, **read_kwargs)
         return [BFB_string], obj_val
 
     current_solver = solver
@@ -593,8 +598,9 @@ def write_bfb_graph(output_fn, new_segments, SVs, sv_info):
         for sv in SVs:
             f.write(f'discordant\t{sv}\t{sv_info[sv][0]}\t{sv_info[sv][1]}\n')
 
-def write_bfb_cycles(output_fn, new_segments, BFB_strings, scores, multiplicity):
+def write_bfb_cycles(output_fn, new_segments, BFB_strings, scores, multiplicity, read_paths=None):
     """Write a BFB cycles file from pre-segmented data."""
+    read_paths = normalize_read_paths(read_paths, len(new_segments))
     segments = [(seg[0], seg[1], seg[2]) for seg in new_segments]
     intervals = []
     chrom, start, end = segments[0]
@@ -612,12 +618,27 @@ def write_bfb_cycles(output_fn, new_segments, BFB_strings, scores, multiplicity)
         f.write('List of cycle segments\n')
         for i, (chrom, start, end) in enumerate(segments):
             f.write(f'Segment\t{i+1}\t{chrom}\t{start}\t{end}\n')
-        f.write('List of longest subpath constraints\n')
+        f.write('List of read-supported subpath constraints\n' if read_paths else 'List of longest subpath constraints\n')
+        if read_paths:
+            all_satisfied = set()
+            for sequence in BFB_strings:
+                if check_BFB_string(sequence):
+                    all_satisfied.update(read_path_metrics(sequence, read_paths)['satisfied'])
+            for pi, constraint in enumerate(read_paths, 1):
+                tokens = ','.join(f'{abs(seg)}{"+" if seg > 0 else "-"}' for seg in constraint.segments)
+                status = 'Satisfied' if pi in all_satisfied else 'Unsatisfied'
+                f.write(f'Path constraint {pi}\t{tokens}\tSupport={constraint.support}\t{status}\n')
         for i, BFB_string in enumerate(BFB_strings):
             if not check_BFB_string(BFB_string):
                 continue
             path = [f'{seg}+' if seg > 0 else f'{-seg}-' for seg in BFB_string]
-            f.write(f"Path={i+1};Copy_count=1;Segments={','.join(path)};Path_constraints_satisfied=;Score={scores[i]};Multiplicity={multiplicity}\n")
+            satisfied, support_fields = '', ''
+            if read_paths:
+                metrics = read_path_metrics(BFB_string, read_paths)
+                satisfied = ','.join(map(str, metrics['satisfied']))
+                support_fields = (f";Read_path_support_satisfied={metrics['support_satisfied']}"
+                                  f";Read_path_support_total={metrics['support_total']}")
+            f.write(f"Path={i+1};Copy_count=1;Segments={','.join(path)};Path_constraints_satisfied={satisfied};Score={scores[i]};Multiplicity={multiplicity}{support_fields}\n")
 
 def trim_background_segments(new_segments, cn, lf, rf):
     """Strip leading and trailing segments with cn <= 0 (non-amplified background)."""
@@ -638,11 +659,30 @@ def _map_reverse_polarity_string(BFB_string, segment_count):
         for seg in BFB_string
     ]
 
+def _read_paths_for_solver(read_paths, segment_count, reverse_polarity):
+    paths = normalize_read_paths(read_paths, segment_count)
+    if reverse_polarity:
+        paths = normalize_read_paths([ReadPath(tuple(_map_reverse_polarity_string(p.segments, segment_count)), p.support) for p in paths])
+    return paths
+
+
+def _log_read_path_support(strings, read_paths, logger):
+    if read_paths:
+        for i, sequence in enumerate(strings, 1):
+            metrics = read_path_metrics(sequence, read_paths)
+            logger.info('Path %d: read support %d/%d; satisfied %d/%d read-path constraints.',
+                        i, metrics['support_satisfied'], metrics['support_total'],
+                        len(metrics['satisfied']), metrics['constraints'])
+
+
 def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multiple=False,
                     verbose=False, log_file=None, silent=False, threads=8, track_solve=False,
-                    min_lp_bound=25, reverse_polarity=False):
+                    min_lp_bound=25, reverse_polarity=False, read_paths=None):
     """
     Reconstruct BFB sequences from pre-segmented copy-number and foldback data.
+
+    Optional ReadPath evidence refers to final segment IDs and breaks primary
+    CN/foldback objective ties. Read support does not alter the returned scores.
     """
     logger = logging.getLogger('BFBArchitect')
     old_level = logger.level
@@ -653,6 +693,8 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
 
     try:
         solver, auto_solver = _resolve_solver(solver, logger, warn=not silent)
+        read_paths = normalize_read_paths(read_paths, len(new_segments))
+        solve_paths = _read_paths_for_solver(read_paths, len(new_segments), reverse_polarity)
         cn0, lf0, rf0 = cn[:], lf[:], rf[:]
         solve_cn, solve_lf, solve_rf = cn[:], lf[:], rf[:]
         if reverse_polarity:
@@ -693,7 +735,7 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
             solver=solver, multiple=multiple, threads=threads,
             log_file=log_file, verbose=_verbose, score_fn=_score_fn,
             min_lp_bound=min_lp_bound, auto_solver=auto_solver,
-            warn=not silent)
+            warn=not silent, **({"read_paths": solve_paths} if solve_paths else {}))
         logger.info(f'ILP objective value: {obj_val}')
         if reverse_polarity:
             BFB_strings = [
@@ -702,12 +744,13 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
             ]
         scores = compute_bfb_scores(cn0, lf0, rf0, BFB_strings, multiplicity, logger,
                                     observed_cn=[seg[3] - 1 for seg in new_segments], silent=silent)
+        _log_read_path_support(BFB_strings, read_paths, logger)
         return BFB_strings, scores, multiplicity
     finally:
         if silent:
             logger.setLevel(old_level)
 
-def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False):
+def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None):
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     log_file = f'{output_prefix}.log'
@@ -719,8 +762,11 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     logger.info(f'Command: python {Path(__file__).resolve()} --bam {bam_fn} --cns {cns_fn} --region {region} --output_prefix {output_prefix}' +
                  (' --segmentation' if segmentation else '') + (' --no-deletion' if not deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') + 
                  (' --multiple' if multiple else '') + (' --no_expansion' if no_expansion else '') + (f' --min_sv_cn {min_sv_cn}' if min_sv_cn != 0.75 else '') + 
-                 (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else ''))
-    normal_cov = get_normal_coverage(cns_fn, bam_fn) if coverage == None else coverage
+                 (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else '') +
+                 (' --path-constraints' if use_read_paths else '') + (f' --cnr {cnr_fn}' if cnr_fn else ''))
+    normal_cov = get_normal_coverage(cns_fn, bam_fn, cnr_fn) if coverage is None else coverage
+    if not math.isfinite(normal_cov) or normal_cov <= 0:
+        raise ValueError('Normal coverage must be positive and finite.')
     logger.info(f'Normal coverage: {normal_cov}')
     if min_sv_cn * normal_cov / 2 < 3:
         min_sv_cn = 6 / normal_cov
@@ -782,14 +828,25 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     l_bp, r_bp = [bp1 for (_, bp1, _) in segments], [bp2 for (_, _, bp2) in segments]
     lf, rf = [0 for _ in range(len(cn))], [0 for _ in range(len(cn))]
     for sv, count in SVs.items():
-        if sv.type == 'FBI':
-            flag1, flag2 = sv.is_in_region(region)
-            if sv.strand1 == '-' and flag1:
-                i = l_bp.index(sv.bp1)
-                lf[i] += round(2*count/normal_cov)
-            elif sv.strand1 == '+' and flag2:
-                i = r_bp.index(sv.bp2)
-                rf[i] += round(2*count/normal_cov)
+        if sv.type != 'FBI':
+            continue
+        flag1, flag2 = sv.is_in_region(region)
+        if sv.strand1 == '-' and flag1:
+            breakpoint, boundaries, counts, sv_chrom = sv.bp1, l_bp, lf, sv.chrom1
+        elif sv.strand1 == '+' and flag2:
+            breakpoint, boundaries, counts, sv_chrom = sv.bp2, r_bp, rf, sv.chrom2
+        else:
+            continue
+        if breakpoint not in boundaries:
+            if any(chrom == sv_chrom and start <= breakpoint <= end
+                   for chrom, start, end in segments):
+                raise ValueError(f'Foldback breakpoint {sv} lies inside a retained BFB segment but is not a segment boundary')
+            # Segmentation may trim a low-CN flank that still has called SVs.
+            logger.warning('Ignoring foldback outside retained BFB segments: %s', sv)
+            continue
+        counts[boundaries.index(breakpoint)] += round(2*count/normal_cov)
+    read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq) if use_read_paths else []
+    solve_paths = _read_paths_for_solver(read_paths, len(segments), reverse_polarity)
     cn0, lf0, rf0 = cn[:], lf[:], rf[:]
     solve_cn, solve_lf, solve_rf = cn[:], lf[:], rf[:]
     if reverse_polarity:
@@ -819,7 +876,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
         cn_scaled, lf_scaled, rf_scaled, start_segment,
         solver=solver, multiple=multiple, threads=threads,
         log_file=log_file, verbose=verbose, min_lp_bound=min_lp_bound,
-        auto_solver=auto_solver)
+        auto_solver=auto_solver, **({"read_paths": solve_paths} if solve_paths else {}))
     logger.info(f'ILP objective value: {obj_val}')
     if reverse_polarity:
         BFB_strings = [
@@ -830,6 +887,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     scores = compute_bfb_scores(cn0, lf0, rf0, BFB_strings, multiplicity, logger,
                                observed_cn=[2*c/normal_cov - 1 for c in coverage_vals],
                                normal_cov=normal_cov)
+    _log_read_path_support(BFB_strings, read_paths, logger)
     if output_prefix != None:
         all_segments = segments + extra_segments
         full_segments = []
@@ -842,7 +900,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
         sv_info = {sv: (round(2*count/normal_cov), count) for sv, count in SVs.items()}
         write_bfb_graph(f'{output_prefix}_graph.txt', full_segments, SVs, sv_info)
         logger.info(f'Generated {output_prefix}_graph.txt file.')
-        write_bfb_cycles(f'{output_prefix}_cycles.txt', full_segments, BFB_strings, scores, multiplicity)
+        write_bfb_cycles(f'{output_prefix}_cycles.txt', full_segments, BFB_strings, scores, multiplicity, read_paths=read_paths)
         logger.info(f'Generated {output_prefix}_cycles.txt file.')
     logger.info(f'Total time: {time.time() - start_time} seconds')
 
@@ -941,18 +999,43 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
             })
     return results
 
-def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
-                       whole_graph=False, region=None, gene=None,
-                       centromere_dict=None, verbose=False, threads=8, min_lp_bound=25,
-                       max_graph_segments=100, max_whole_graph_segments=None,
-                       deletion=True, reverse_polarity=False):
-    """
-    CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file.
-    """
+def _resolve_cnr_file(cns_file=None, cnr_file=None):
+    if cnr_file is not None:
+        if not Path(cnr_file).is_file():
+            raise FileNotFoundError(f'CNVkit .cnr file not found: {cnr_file}')
+        return cnr_file
+    if cns_file is not None:
+        companion = Path(cns_file).with_suffix('.cnr')
+        if companion.is_file():
+            return str(companion)
+    return None
+
+
+def _plot_reconstruction(output_prefix, *, cnr_file, gene, multiple, centromere_dict):
     if __package__:
         from bfbarchitect.BFBVisualizer import visualize_BFB
     else:
         from BFBVisualizer import visualize_BFB
+    try:
+        visualize_BFB(
+            cycle_file=f'{output_prefix}_cycles.txt',
+            graph_file=f'{output_prefix}_graph.txt',
+            cnr_file=cnr_file,
+            output_prefix=output_prefix,
+            gene_annotation=gene,
+            multiple=multiple,
+            centromere_dict=centromere_dict,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        logging.getLogger('BFBArchitect').warning('Could not plot %s: %s', output_prefix, exc)
+
+
+def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
+                       whole_graph=False, region=None, gene=None,
+                       centromere_dict=None, verbose=False, threads=8, min_lp_bound=25,
+                       max_graph_segments=100, max_whole_graph_segments=None,
+                       deletion=True, reverse_polarity=False, *, cnr_file=None, plot=True):
+    """CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file."""
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     if max_whole_graph_segments is not None:
@@ -980,14 +1063,9 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
         write_bfb_graph(f'{region_prefix}_BFB_graph.txt', res['new_segments'], res['svs'], res['sv_info'])
         write_bfb_cycles(f'{region_prefix}_BFB_cycles.txt', res['new_segments'], res['bfb_strings'], res['scores'], res['multiplicity'])
         logger.info(f'Generated {region_prefix}_BFB_graph.txt and {region_prefix}_BFB_cycles.txt')
-        visualize_BFB(
-            cycle_file=f'{region_prefix}_BFB_cycles.txt',
-            graph_file=f'{region_prefix}_BFB_graph.txt',
-            cnr_file=None,
-            output_prefix=f'{region_prefix}_BFB',
-            gene_annotation=gene,
-            multiple=multiple
-        )
+        if plot:
+            _plot_reconstruction(f'{region_prefix}_BFB', cnr_file=cnr_file, gene=gene,
+                                 multiple=multiple, centromere_dict=centromere_dict)
     logger.info(f'Total time: {time.time() - start_time:.1f} seconds')
 
 def _parse_region_string(region_str):
@@ -1010,9 +1088,14 @@ def main():
     parser.add_argument("--whole_graph", help="Treat all segments as one region.", action='store_true')
     parser.add_argument("-g", "--gene", help="Gene annotation GTF file for visualization.", default=None)
     parser.add_argument("--bam", help="Path to a sorted bam file.", default=None)
-    parser.add_argument("--cns", help="Path to a sorted cns file.", default=None)
+    parser.add_argument("--cns", help="Path to a CNVkit .cns file (required in BAM mode).")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for coverage calibration in BAM mode and for plotting. "
+                                      "A same-stem companion is detected for plotting only.")
+    parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--region", help="The amplified region (chr:start-end). For --graph: process this specific region only.", default=None)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
+    parser.add_argument("--path-constraints", action='store_true',
+                        help="Use BAM read paths to break reconstruction ties (default: off).")
     parser.set_defaults(deletion=True)
     parser.add_argument("--deletion", dest="deletion", action="store_true",
                         help="Enable deletion handling (default; retained for compatibility). "
@@ -1044,8 +1127,14 @@ def main():
         args.min_lp_bound = None
     if args.max_graph_segments is not None and args.max_graph_segments <= 0:
         args.max_graph_segments = None
+    try:
+        cnr_file = _resolve_cnr_file(None if args.graph else args.cns, args.cnr)
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
     centromere_dict = build_centromere_dict(args.centromere)
     if args.graph:
+        if args.path_constraints:
+            parser.error("--path-constraints requires BAM mode.")
         if args.whole_graph and args.region:
             parser.error("--whole_graph and --region are mutually exclusive.")
         parsed_region = _parse_region_string(args.region) if args.region else None
@@ -1055,9 +1144,20 @@ def main():
                            min_lp_bound=args.min_lp_bound,
                            max_graph_segments=args.max_graph_segments,
                            deletion=args.deletion,
-                           reverse_polarity=args.reverse_polarity)
+                           reverse_polarity=args.reverse_polarity,
+                           cnr_file=cnr_file, plot=not args.no_plot)
     elif args.bam and args.cns and args.region:
-        reconstruct_bfb_from_bam(args.bam, args.cns, args.region, args.output_prefix, args.segmentation, args.deletion, args.coverage, args.multiple, args.no_expansion, args.min_sv_cn, args.min_mapq, args.solver, centromere_dict, verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound, reverse_polarity=args.reverse_polarity)
+        reconstruct_bfb_from_bam(
+            args.bam, args.cns, args.region, args.output_prefix,
+            segmentation=args.segmentation, deletion=args.deletion, coverage=args.coverage,
+            multiple=args.multiple, no_expansion=args.no_expansion, min_sv_cn=args.min_sv_cn,
+            min_mapq=args.min_mapq, solver=args.solver, centromere_dict=centromere_dict,
+            verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound,
+            reverse_polarity=args.reverse_polarity, use_read_paths=args.path_constraints, cnr_fn=args.cnr,
+        )
+        if not args.no_plot:
+            _plot_reconstruction(args.output_prefix, cnr_file=cnr_file, gene=args.gene,
+                                 multiple=args.multiple, centromere_dict=centromere_dict)
     else:
         parser.error("Provide either --graph or all of --bam, --cns, --region.")
 
