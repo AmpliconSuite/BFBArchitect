@@ -304,7 +304,7 @@ class BamPipelineTests(unittest.TestCase):
                             '--region', 'chr1:1000-2999', '--output_prefix', output,
                             '--coverage', '10', '--no_expansion', '--solver', 'cbc', '-t', '1']
                     if enabled:
-                        argv.append('--read-paths')
+                        argv.append('--path-constraints')
                     with patch('sys.argv', argv), \
                             patch.object(bfb, 'build_centromere_dict', return_value={'chr1': 0}), \
                             patch.object(bfb, 'call_SVs', return_value={sv: 5}), \

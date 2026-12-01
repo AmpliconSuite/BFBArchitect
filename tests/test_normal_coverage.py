@@ -40,6 +40,19 @@ class NormalCoverageTests(unittest.TestCase):
             ], any_order=True)
             self.assertEqual(counts.call_count, 2)
 
+    def test_cns_only_keeps_legacy_anchor_selection_at_cutoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cns = Path(tmp) / 'sample.cns'
+            cns.write_text('chromosome\tstart\tend\tlog2\n'
+                           'chr1\t0\t1000000\t-0.1\n'
+                           'chr2\t0\t4999999\t0\n'
+                           'chr3\t0\t4999999\t0.1\n'
+                           'chr4\t0\t1000000\t0.2\n')
+            with patch.object(utils, 'get_coverage_and_rc', return_value=(35, 1)) as count:
+                self.assertEqual(utils.get_normal_coverage(cns, 'sample.bam'), 35)
+            self.assertEqual([q.args[1][0] for q in count.call_args_list],
+                             ['chr2', 'chr3', 'chr1', 'chr4'])
+
     def test_missing_or_unusable_bins_use_cns_and_bam(self):
         with tempfile.TemporaryDirectory() as tmp:
             cns = Path(tmp) / 'sample.cns'

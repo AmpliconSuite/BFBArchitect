@@ -93,11 +93,11 @@ Then run BFBArchitect to reconstruct potential BFB sequences for any genomic reg
 
 ### Usage
 ```
-BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect supports reconstructing BFB sequences at the whole-genome level, given CoRAL results at ```CoRAL_output_directory```: 
 ```
-BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect also supports reconstructing BFB sequences directly from an [AmpliconArchitect](https://github.com/AmpliconSuite/AmpliconArchitect) (or BFBArchitect) `_graph.txt` file, with no BAM or CNS file required. Three modes are supported:
 ```
@@ -130,13 +130,14 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 
 ### Optional arguments (BAM mode)
 - --segmentation: Consider copy number variation when segmenting the amplicon region.
-- --read-paths: Use BAM-derived read paths as soft tie-breaking evidence for single-region or batch reconstruction (off by default).
+- --path-constraints: Use BAM-derived read paths as soft tie-breaking evidence for single-region or batch reconstruction (off by default).
 - --coverage <float>: Normal BAM depth. Overrides automatic estimation, including when a .cnr is available.
 
 ### Estimating normal coverage in BAM mode
 
 Use the plain CNVkit `.cns` and matching `.cnr` from the same BAM and reference.
-With a `.cnr`, BFBArchitect selects near-neutral autosomal `.cns` segments whose
+Pass `--cnr FILE` in BAM mode to opt into CNVkit calibration. BFBArchitect
+selects near-neutral autosomal `.cns` segments whose
 usable bins cover at least 90% of their span. Usable bins have positive depth
 and CNVkit weight of at least 0.5. BFBArchitect measures depth from the BAM
 over those bins, divides by the segment's CNVkit ratio (`2**log2`), and
@@ -144,9 +145,11 @@ takes a median weighted by sampled bases. Sampling is capped per segment and
 chromosome, and the run log records the amount of evidence used.
 
 The estimate is calibrated to CNVkit's relative scale. For an independently
-known two-copy depth, supply `--coverage`. With no `.cnr`, or too few usable
-bins, BFBArchitect uses the `.cns`-and-BAM estimate. `--no-plot` skips the PNG
-and still permits `.cnr`-based estimation.
+known two-copy depth, supply `--coverage`. Without `--cnr`, or when the
+calibration has too few usable bins, BFBArchitect uses the existing
+`.cns`-and-BAM estimate. A same-stem `.cnr` discovered automatically is used
+only for plotting. `--no-plot` skips the PNG and still allows explicit
+`--cnr` calibration.
 
 ### Optional arguments (deletion handling)
 - --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
@@ -159,7 +162,7 @@ and still permits `.cnr`-based estimation.
 - --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
 - --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions
 - --max-graph-segments <int>: (graph mode only) maximum number of graph segments allowed per graph-mode region (default: 100; use 0 to disable)
-- --cnr <.cnr file>: Bin-level CNVkit data for normal-depth estimation in BAM mode and for PNG plots. In BAM mode, defaults to the same-stem .cnr beside the .cns. If no .cnr is available, the plot uses the graph copy numbers.
+- --cnr <.cnr file>: Use bin-level CNVkit data for plots and, in BAM mode, for normal-depth calibration. If omitted in BAM mode, the plot looks for a same-stem .cnr beside the .cns and falls back to graph copy numbers.
 - --no-plot: Skip PNG output.
 - -g / --gene <gtf_file>: Gene annotation for visualization.
 - --centromere <.bed file>: Path to a BED file of centromere regions (≥3 tab-separated columns: chrom, start, end). Multiple rows per chromosome are merged to a single midpoint. Falls back to built-in hg38 defaults if omitted. Example centromere BED files are packaged with BFBArchitect under `bfbarchitect.resources`.
@@ -304,9 +307,9 @@ BFBArchitect is developed and maintained by Bafna Lab at UC San Diego. Please ra
 ## License
 This project is is licensed under the BSD 3-Clause License - see the [LICENSE.txt](https://github.com/AmpliconSuite/BFBArchitect/blob/main/LICENSE) file for details
 
-### Read-supported paths in BAM mode
+### Path constraints in BAM mode
 
-Pass `--read-paths` to `BFBArchitect.py` in BAM mode or to `BFBArchitect-batch` to
+Pass `--path-constraints` to `BFBArchitect.py` in BAM mode or to `BFBArchitect-batch` to
 extract ordered paths through the **final BFB segments** from primary and
 supplementary alignments and their `SA` tags. By default, BAM runs skip read-path
 extraction. Python callers can enable it with `reconstruct_bfb_from_bam(..., use_read_paths=True)`.

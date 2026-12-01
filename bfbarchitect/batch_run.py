@@ -77,11 +77,12 @@ def build_parser():
     parser.add_argument("--directory", help="Directory containing CoRAL graph files", required=True)
     parser.add_argument("--bam", help="Path to a sorted BAM file", required=True)
     parser.add_argument("--cns", help="Path to a CNVkit .cns file", required=True)
-    parser.add_argument("--cnr", help="CNVkit .cnr file for normal-depth estimation and plotting. Uses the same-stem companion by default.")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for coverage calibration in BAM mode and for plotting. "
+                                      "A same-stem companion is detected for plotting only.")
     parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--output_prefix", help="Prefix of output files.", required=True)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action="store_true")
-    parser.add_argument("--read-paths", action="store_true",
+    parser.add_argument("--path-constraints", action="store_true",
                         help="Use BAM read paths to break reconstruction ties (default: off).")
     parser.set_defaults(deletion=True)
     parser.add_argument("--deletion", dest="deletion", action="store_true",
@@ -142,8 +143,8 @@ def main():
             solver=args.solver,
             centromere_dict=centromere_dict,
             threads=args.threads,
-            use_read_paths=args.read_paths,
-            cnr_fn=cnr_file,
+            use_read_paths=args.path_constraints,
+            cnr_fn=args.cnr,
         )
         if not args.no_plot:
             _plot_reconstruction(output_prefix, cnr_file=cnr_file, gene=args.gene,

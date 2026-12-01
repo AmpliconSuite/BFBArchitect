@@ -137,6 +137,8 @@ class VisualizerChromosomeTests(unittest.TestCase):
             ('explicit', bfb, cns, ['--cnr', str(explicit)], explicit),
             ('fallback', bfb, unpaired, [], None),
             ('skip', bfb, cns, ['--no-plot'], None),
+            ('skip-explicit', bfb, cns, ['--no-plot', '--cnr', str(explicit)], explicit),
+            ('batch-companion', batch_run, cns, [], companion),
             ('batch', batch_run, cns, ['--cnr', str(explicit)], explicit),
         ]
         for name, module, cns_file, flags, expected_cnr in cases:
@@ -156,9 +158,8 @@ class VisualizerChromosomeTests(unittest.TestCase):
                         patch.object(batch_run, 'find_foldbacks', return_value=[foldback]), \
                         redirect_stdout(io.StringIO()):
                     module.main()
-                cnr_for_coverage = companion if '--no-plot' in flags else expected_cnr
                 self.assertEqual(reconstruct.call_args.kwargs['cnr_fn'],
-                                 str(cnr_for_coverage) if cnr_for_coverage else None)
+                                 str(explicit) if '--cnr' in flags else None)
                 png = Path(f'{prefix}_1.png')
                 if '--no-plot' in flags:
                     self.assertFalse(png.exists())

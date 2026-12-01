@@ -48,8 +48,8 @@ def get_normal_coverage(cns_fn, bam_fn, cnr_fn=None):
     segments = cns[~cns.chromosome.str.fullmatch(sex_chr, na=False)].sort_values('log2')
     middle = int(len(segments) / 2.4)
     left, right = middle, middle + 1
-    total_bases = total_length = 0
-    while total_length < 10_000_000 and (left >= 0 or right < len(segments)):
+    total_bases = total_length = span = 0
+    while span < 10_000_000 and (left >= 0 or right < len(segments)):
         for index in (left, right):
             if 0 <= index < len(segments):
                 row = segments.iloc[index]
@@ -58,6 +58,7 @@ def get_normal_coverage(cns_fn, bam_fn, cnr_fn=None):
                 length = end - start + 1
                 total_bases += coverage * length
                 total_length += length
+                span += end - start
         left -= 1
         right += 1
     coverage = total_bases / total_length if total_length else 0

@@ -763,7 +763,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
                  (' --segmentation' if segmentation else '') + (' --no-deletion' if not deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') + 
                  (' --multiple' if multiple else '') + (' --no_expansion' if no_expansion else '') + (f' --min_sv_cn {min_sv_cn}' if min_sv_cn != 0.75 else '') + 
                  (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else '') +
-                 (' --read-paths' if use_read_paths else '') + (f' --cnr {cnr_fn}' if cnr_fn else ''))
+                 (' --path-constraints' if use_read_paths else '') + (f' --cnr {cnr_fn}' if cnr_fn else ''))
     normal_cov = get_normal_coverage(cns_fn, bam_fn, cnr_fn) if coverage is None else coverage
     if not math.isfinite(normal_cov) or normal_cov <= 0:
         raise ValueError('Normal coverage must be positive and finite.')
@@ -1089,11 +1089,12 @@ def main():
     parser.add_argument("-g", "--gene", help="Gene annotation GTF file for visualization.", default=None)
     parser.add_argument("--bam", help="Path to a sorted bam file.", default=None)
     parser.add_argument("--cns", help="Path to a CNVkit .cns file (required in BAM mode).")
-    parser.add_argument("--cnr", help="CNVkit .cnr file for normal-depth estimation and plotting. In BAM mode, uses the same-stem companion by default.")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for coverage calibration in BAM mode and for plotting. "
+                                      "A same-stem companion is detected for plotting only.")
     parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--region", help="The amplified region (chr:start-end). For --graph: process this specific region only.", default=None)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
-    parser.add_argument("--read-paths", action='store_true',
+    parser.add_argument("--path-constraints", action='store_true',
                         help="Use BAM read paths to break reconstruction ties (default: off).")
     parser.set_defaults(deletion=True)
     parser.add_argument("--deletion", dest="deletion", action="store_true",
@@ -1132,8 +1133,8 @@ def main():
         parser.error(str(exc))
     centromere_dict = build_centromere_dict(args.centromere)
     if args.graph:
-        if args.read_paths:
-            parser.error("--read-paths requires BAM mode.")
+        if args.path_constraints:
+            parser.error("--path-constraints requires BAM mode.")
         if args.whole_graph and args.region:
             parser.error("--whole_graph and --region are mutually exclusive.")
         parsed_region = _parse_region_string(args.region) if args.region else None
@@ -1152,7 +1153,7 @@ def main():
             multiple=args.multiple, no_expansion=args.no_expansion, min_sv_cn=args.min_sv_cn,
             min_mapq=args.min_mapq, solver=args.solver, centromere_dict=centromere_dict,
             verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound,
-            reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths, cnr_fn=cnr_file,
+            reverse_polarity=args.reverse_polarity, use_read_paths=args.path_constraints, cnr_fn=args.cnr,
         )
         if not args.no_plot:
             _plot_reconstruction(args.output_prefix, cnr_file=cnr_file, gene=args.gene,
