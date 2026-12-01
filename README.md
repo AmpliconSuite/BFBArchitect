@@ -86,17 +86,18 @@ Before running BFBArchitect, genome-wide copy number (CN) calls must be generate
 BFBArchitect-call-cnv <input.bam> <output_dir> <threads>
 ```
 This command uses the packaged hg38 CNVkit reference by default. To use a different reference, pass `--reference-cnn <reference.cnn>`.
-This will create a file called ```[input].cns```, which is a required argument in BFBArchitect. 
+This creates `[input].cns` (segment-level copy ratios, required in BAM mode) and
+`[input].cnr` (bin-level copy ratios, used for plotting when available).
 
 Then run BFBArchitect to reconstruct potential BFB sequences for any genomic region ```chrom:start-end``` with copy number amplification. (The amplicon region can be detected by standard pipelines like [CoRAL](https://github.com/AmpliconSuite/CoRAL).)
 
 ### Usage
 ```
-BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect supports reconstructing BFB sequences at the whole-genome level, given CoRAL results at ```CoRAL_output_directory```: 
 ```
-BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect also supports reconstructing BFB sequences directly from an [AmpliconArchitect](https://github.com/AmpliconSuite/AmpliconArchitect) (or BFBArchitect) `_graph.txt` file, with no BAM or CNS file required. Three modes are supported:
 ```
@@ -130,7 +131,7 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 ### Optional arguments (BAM mode)
 - --segmentation: Consider copy number variation when segmenting the amplicon region.
 - --read-paths: Use BAM-derived read paths as soft tie-breaking evidence for single-region or batch reconstruction (off by default).
-- --coverage <integer>: Sequencing coverage (if provided, estimating coverage from cns will be skipped)
+- --coverage <float>: Normal BAM depth. Overrides the automatic estimate from the .cns and BAM.
 
 ### Optional arguments (deletion handling)
 - --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
@@ -143,13 +144,16 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 - --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
 - --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions
 - --max-graph-segments <int>: (graph mode only) maximum number of graph segments allowed per graph-mode region (default: 100; use 0 to disable)
-- -g / --gene <gtf_file>: Gene annotation for visualization (graph mode only)
+- --cnr <.cnr file>: Bin-level CNVkit data for plotting. In BAM mode, defaults to the same-stem .cnr beside the .cns. If no .cnr is available, the plot uses the graph copy numbers.
+- --no-plot: Skip PNG output.
+- -g / --gene <gtf_file>: Gene annotation for visualization.
 - --centromere <.bed file>: Path to a BED file of centromere regions (≥3 tab-separated columns: chrom, start, end). Multiple rows per chromosome are merged to a single midpoint. Falls back to built-in hg38 defaults if omitted. Example centromere BED files are packaged with BFBArchitect under `bfbarchitect.resources`.
 
 ### Output
 - graph.txt: A text file describing the segment and structural variant information of a breakpoint graph constructed from the amplicon region. 
 - cycles.txt: A text file including the reconstructed BFB sequences. 
-- reads.txt: A text file storing information of supporting reads for structural variants. 
+- reads.txt: A text file storing information of supporting reads for structural variants.
+- `<output_prefix>_1.png`: A plot of the reconstructed sequence and copy-number profile. Graph mode includes `_BFB` in the prefix. Multiple candidates use numbered PNGs.
 
 ## Sample run
 Please download the sample input from this [link](https://drive.google.com/file/d/1OVAKD8kiH3vK9e2hE6YecMIoAulS_oId/view?usp=sharing), 
@@ -196,10 +200,7 @@ The following files will be output:
     ...
    ```
 
-After reconstructing BFB sequences, visualization can be generated by running the following command:
-```
-python ~/BFBArchitect/bfbarchitect/BFBVisualizer.py --graph sample_graph.txt --cycle sample_cycles.txt --cnr BFBArchitect_input/sample.sorted.cnr --output_prefix sample
-```
+The command also creates `sample_1.png` and picks up `sample.sorted.cnr` next to `sample.sorted.cns`.
 ![Visualization generated by BFBArchitect](https://github.com/AmpliconSuite/BFBArchitect/blob/main/sample/sample_1.png)
 
 ## Library usage

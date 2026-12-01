@@ -996,18 +996,43 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
             })
     return results
 
-def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
-                       whole_graph=False, region=None, gene=None,
-                       centromere_dict=None, verbose=False, threads=8, min_lp_bound=25,
-                       max_graph_segments=100, max_whole_graph_segments=None,
-                       deletion=True, reverse_polarity=False):
-    """
-    CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file.
-    """
+def _resolve_cnr_file(cns_file=None, cnr_file=None):
+    if cnr_file is not None:
+        if not Path(cnr_file).is_file():
+            raise FileNotFoundError(f'CNVkit .cnr file not found: {cnr_file}')
+        return cnr_file
+    if cns_file is not None:
+        companion = Path(cns_file).with_suffix('.cnr')
+        if companion.is_file():
+            return str(companion)
+    return None
+
+
+def _plot_reconstruction(output_prefix, *, cnr_file, gene, multiple, centromere_dict):
     if __package__:
         from bfbarchitect.BFBVisualizer import visualize_BFB
     else:
         from BFBVisualizer import visualize_BFB
+    try:
+        visualize_BFB(
+            cycle_file=f'{output_prefix}_cycles.txt',
+            graph_file=f'{output_prefix}_graph.txt',
+            cnr_file=cnr_file,
+            output_prefix=output_prefix,
+            gene_annotation=gene,
+            multiple=multiple,
+            centromere_dict=centromere_dict,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        logging.getLogger('BFBArchitect').warning('Could not plot %s: %s', output_prefix, exc)
+
+
+def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
+                       whole_graph=False, region=None, gene=None,
+                       centromere_dict=None, verbose=False, threads=8, min_lp_bound=25,
+                       max_graph_segments=100, max_whole_graph_segments=None,
+                       deletion=True, reverse_polarity=False, *, cnr_file=None, plot=True):
+    """CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file."""
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     if max_whole_graph_segments is not None:
@@ -1035,14 +1060,9 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
         write_bfb_graph(f'{region_prefix}_BFB_graph.txt', res['new_segments'], res['svs'], res['sv_info'])
         write_bfb_cycles(f'{region_prefix}_BFB_cycles.txt', res['new_segments'], res['bfb_strings'], res['scores'], res['multiplicity'])
         logger.info(f'Generated {region_prefix}_BFB_graph.txt and {region_prefix}_BFB_cycles.txt')
-        visualize_BFB(
-            cycle_file=f'{region_prefix}_BFB_cycles.txt',
-            graph_file=f'{region_prefix}_BFB_graph.txt',
-            cnr_file=None,
-            output_prefix=f'{region_prefix}_BFB',
-            gene_annotation=gene,
-            multiple=multiple
-        )
+        if plot:
+            _plot_reconstruction(f'{region_prefix}_BFB', cnr_file=cnr_file, gene=gene,
+                                 multiple=multiple, centromere_dict=centromere_dict)
     logger.info(f'Total time: {time.time() - start_time:.1f} seconds')
 
 def _parse_region_string(region_str):
@@ -1065,7 +1085,9 @@ def main():
     parser.add_argument("--whole_graph", help="Treat all segments as one region.", action='store_true')
     parser.add_argument("-g", "--gene", help="Gene annotation GTF file for visualization.", default=None)
     parser.add_argument("--bam", help="Path to a sorted bam file.", default=None)
-    parser.add_argument("--cns", help="Path to a sorted cns file.", default=None)
+    parser.add_argument("--cns", help="Path to a CNVkit .cns file (required in BAM mode).")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for plotting. Defaults to the same-stem .cnr beside the .cns.")
+    parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--region", help="The amplified region (chr:start-end). For --graph: process this specific region only.", default=None)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
     parser.add_argument("--read-paths", action='store_true',
@@ -1101,6 +1123,12 @@ def main():
         args.min_lp_bound = None
     if args.max_graph_segments is not None and args.max_graph_segments <= 0:
         args.max_graph_segments = None
+    cnr_file = None
+    if not args.no_plot:
+        try:
+            cnr_file = _resolve_cnr_file(None if args.graph else args.cns, args.cnr)
+        except FileNotFoundError as exc:
+            parser.error(str(exc))
     centromere_dict = build_centromere_dict(args.centromere)
     if args.graph:
         if args.read_paths:
@@ -1114,9 +1142,20 @@ def main():
                            min_lp_bound=args.min_lp_bound,
                            max_graph_segments=args.max_graph_segments,
                            deletion=args.deletion,
-                           reverse_polarity=args.reverse_polarity)
+                           reverse_polarity=args.reverse_polarity,
+                           cnr_file=cnr_file, plot=not args.no_plot)
     elif args.bam and args.cns and args.region:
-        reconstruct_bfb_from_bam(args.bam, args.cns, args.region, args.output_prefix, args.segmentation, args.deletion, args.coverage, args.multiple, args.no_expansion, args.min_sv_cn, args.min_mapq, args.solver, centromere_dict, verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound, reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths)
+        reconstruct_bfb_from_bam(
+            args.bam, args.cns, args.region, args.output_prefix,
+            segmentation=args.segmentation, deletion=args.deletion, coverage=args.coverage,
+            multiple=args.multiple, no_expansion=args.no_expansion, min_sv_cn=args.min_sv_cn,
+            min_mapq=args.min_mapq, solver=args.solver, centromere_dict=centromere_dict,
+            verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound,
+            reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths,
+        )
+        if not args.no_plot:
+            _plot_reconstruction(args.output_prefix, cnr_file=cnr_file, gene=args.gene,
+                                 multiple=args.multiple, centromere_dict=centromere_dict)
     else:
         parser.error("Provide either --graph or all of --bam, --cns, --region.")
 
