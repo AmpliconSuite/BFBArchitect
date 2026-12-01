@@ -1,5 +1,6 @@
 import argparse
 import logging
+import math
 import os
 import time
 import pandas as pd
@@ -749,7 +750,7 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
         if silent:
             logger.setLevel(old_level)
 
-def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False, *, use_read_paths=False):
+def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=25, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None):
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     log_file = f'{output_prefix}.log'
@@ -762,8 +763,10 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
                  (' --segmentation' if segmentation else '') + (' --no-deletion' if not deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') + 
                  (' --multiple' if multiple else '') + (' --no_expansion' if no_expansion else '') + (f' --min_sv_cn {min_sv_cn}' if min_sv_cn != 0.75 else '') + 
                  (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else '') +
-                 (' --read-paths' if use_read_paths else ''))
-    normal_cov = get_normal_coverage(cns_fn, bam_fn) if coverage == None else coverage
+                 (' --read-paths' if use_read_paths else '') + (f' --cnr {cnr_fn}' if cnr_fn else ''))
+    normal_cov = get_normal_coverage(cns_fn, bam_fn, cnr_fn) if coverage is None else coverage
+    if not math.isfinite(normal_cov) or normal_cov <= 0:
+        raise ValueError('Normal coverage must be positive and finite.')
     logger.info(f'Normal coverage: {normal_cov}')
     if min_sv_cn * normal_cov / 2 < 3:
         min_sv_cn = 6 / normal_cov
@@ -1086,7 +1089,7 @@ def main():
     parser.add_argument("-g", "--gene", help="Gene annotation GTF file for visualization.", default=None)
     parser.add_argument("--bam", help="Path to a sorted bam file.", default=None)
     parser.add_argument("--cns", help="Path to a CNVkit .cns file (required in BAM mode).")
-    parser.add_argument("--cnr", help="CNVkit .cnr file for plotting. Defaults to the same-stem .cnr beside the .cns.")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for normal-depth estimation and plotting. In BAM mode, uses the same-stem companion by default.")
     parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--region", help="The amplified region (chr:start-end). For --graph: process this specific region only.", default=None)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
@@ -1123,12 +1126,10 @@ def main():
         args.min_lp_bound = None
     if args.max_graph_segments is not None and args.max_graph_segments <= 0:
         args.max_graph_segments = None
-    cnr_file = None
-    if not args.no_plot:
-        try:
-            cnr_file = _resolve_cnr_file(None if args.graph else args.cns, args.cnr)
-        except FileNotFoundError as exc:
-            parser.error(str(exc))
+    try:
+        cnr_file = _resolve_cnr_file(None if args.graph else args.cns, args.cnr)
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
     centromere_dict = build_centromere_dict(args.centromere)
     if args.graph:
         if args.read_paths:
@@ -1151,7 +1152,7 @@ def main():
             multiple=args.multiple, no_expansion=args.no_expansion, min_sv_cn=args.min_sv_cn,
             min_mapq=args.min_mapq, solver=args.solver, centromere_dict=centromere_dict,
             verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound,
-            reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths,
+            reverse_polarity=args.reverse_polarity, use_read_paths=args.read_paths, cnr_fn=cnr_file,
         )
         if not args.no_plot:
             _plot_reconstruction(args.output_prefix, cnr_file=cnr_file, gene=args.gene,

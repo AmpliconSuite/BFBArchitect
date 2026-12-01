@@ -77,7 +77,7 @@ def build_parser():
     parser.add_argument("--directory", help="Directory containing CoRAL graph files", required=True)
     parser.add_argument("--bam", help="Path to a sorted BAM file", required=True)
     parser.add_argument("--cns", help="Path to a CNVkit .cns file", required=True)
-    parser.add_argument("--cnr", help="CNVkit .cnr file for plotting. Defaults to the same-stem .cnr beside the .cns.")
+    parser.add_argument("--cnr", help="CNVkit .cnr file for normal-depth estimation and plotting. Uses the same-stem companion by default.")
     parser.add_argument("--no-plot", action="store_true", help="Skip PNG output.")
     parser.add_argument("--output_prefix", help="Prefix of output files.", required=True)
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action="store_true")
@@ -109,12 +109,10 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    cnr_file = None
-    if not args.no_plot:
-        try:
-            cnr_file = _resolve_cnr_file(args.cns, args.cnr)
-        except FileNotFoundError as exc:
-            parser.error(str(exc))
+    try:
+        cnr_file = _resolve_cnr_file(args.cns, args.cnr)
+    except FileNotFoundError as exc:
+        parser.error(str(exc))
     centromere_dict = build_centromere_dict(args.centromere)
     foldbacks = find_foldbacks(args.directory)
     foldback_clusters = cluster_foldbacks(foldbacks)
@@ -145,6 +143,7 @@ def main():
             centromere_dict=centromere_dict,
             threads=args.threads,
             use_read_paths=args.read_paths,
+            cnr_fn=cnr_file,
         )
         if not args.no_plot:
             _plot_reconstruction(output_prefix, cnr_file=cnr_file, gene=args.gene,

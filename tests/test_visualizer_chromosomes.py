@@ -152,10 +152,13 @@ class VisualizerChromosomeTests(unittest.TestCase):
                     argv += ['--region', f'7:{start}-{end}']
                 self.close_plot_log()
                 with patch('sys.argv', argv), \
-                        patch.object(module, 'reconstruct_bfb_from_bam', side_effect=write_outputs), \
+                        patch.object(module, 'reconstruct_bfb_from_bam', side_effect=write_outputs) as reconstruct, \
                         patch.object(batch_run, 'find_foldbacks', return_value=[foldback]), \
                         redirect_stdout(io.StringIO()):
                     module.main()
+                cnr_for_coverage = companion if '--no-plot' in flags else expected_cnr
+                self.assertEqual(reconstruct.call_args.kwargs['cnr_fn'],
+                                 str(cnr_for_coverage) if cnr_for_coverage else None)
                 png = Path(f'{prefix}_1.png')
                 if '--no-plot' in flags:
                     self.assertFalse(png.exists())
