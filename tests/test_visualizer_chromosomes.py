@@ -97,7 +97,7 @@ class VisualizerChromosomeTests(unittest.TestCase):
                         patch.object(viz, 'plot_structure', wraps=viz.plot_structure) as structure, \
                         patch.object(viz, 'plot_genes', wraps=viz.plot_genes) as genes:
                     viz.visualize_BFB(cycles, graph, cnr, output, gene_annotation=gene)
-                self.assertTrue((self.root / 'plot_1.png').is_file())
+                self.assertTrue((self.root / 'plot.png').is_file())
                 self.assertEqual(len(foldbacks.call_args.args[1]), 1)
                 self.assertEqual(foldbacks.call_args.args[3], end - start)
                 self.assertEqual(structure.call_args.args[4], end - start)
@@ -160,7 +160,7 @@ class VisualizerChromosomeTests(unittest.TestCase):
                     module.main()
                 self.assertEqual(reconstruct.call_args.kwargs['cnr_fn'],
                                  str(explicit) if '--cnr' in flags else None)
-                png = Path(f'{prefix}_1.png')
+                png = Path(f'{prefix}.png')
                 if '--no-plot' in flags:
                     self.assertFalse(png.exists())
                     continue
@@ -171,6 +171,21 @@ class VisualizerChromosomeTests(unittest.TestCase):
                     self.assertIn(f'--cnr {expected_cnr}', log)
                 else:
                     self.assertNotIn('--cnr', log)
+
+    def test_png_numbering_depends_on_the_number_of_candidates(self):
+        graph, cycles, _, _, _, _ = self.fixtures('7')
+        first_path = cycles.read_text()
+        for count in (1, 3):
+            with self.subTest(count=count):
+                cycles.write_text(''.join(first_path.replace('Path=1;', f'Path={i};', 1)
+                                          for i in range(1, count + 1)))
+                prefix = self.root / f'candidates-{count}'
+                self.close_plot_log()
+                viz.visualize_BFB(cycles, graph, None, str(prefix), multiple=True)
+                expected = ([f'{prefix.name}.png'] if count == 1 else
+                            [f'{prefix.name}_{i}.png' for i in range(1, count + 1)])
+                self.assertEqual(sorted(f.name for f in self.root.glob(f'{prefix.name}*.png')),
+                                 expected)
 
     def test_empty_cnr_match_reports_the_chromosome(self):
         graph, cycles, cnr, _, _, _ = self.fixtures('7', '8')

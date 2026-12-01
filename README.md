@@ -133,6 +133,22 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 - --path-constraints: Use BAM-derived read paths as soft tie-breaking evidence for single-region or batch reconstruction (off by default).
 - --coverage <float>: Normal BAM depth. Overrides automatic estimation, including when a .cnr is available.
 
+### Optional arguments (deletion handling)
+- --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
+- --deletion: Enable deletion handling explicitly. This is the default and is retained for compatibility with older commands.
+
+### Optional arguments (both modes)
+- --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
+- --solver gurobi|mosek|cbc: ILP solver to use (default: autodetect)
+- -t / --threads <int>: Number of threads for the ILP solver (default: 8)
+- --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
+- --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions
+- --max-graph-segments <int>: (graph mode only) maximum number of graph segments allowed per graph-mode region (default: 100; use 0 to disable)
+- --cnr <.cnr file>: Use bin-level CNVkit data for plots and, in BAM mode, for normal-depth calibration. If omitted in BAM mode, the plot looks for a same-stem .cnr beside the .cns and falls back to graph copy numbers.
+- --no-plot: Skip PNG output.
+- -g / --gene <gtf_file>: Gene annotation for visualization.
+- --centromere <.bed file>: Path to a BED file of centromere regions (≥3 tab-separated columns: chrom, start, end). Multiple rows per chromosome are merged to a single midpoint. Falls back to built-in hg38 defaults if omitted. Example centromere BED files are packaged with BFBArchitect under `bfbarchitect.resources`.
+
 ### Estimating normal coverage in BAM mode
 
 Use the plain CNVkit `.cns` and matching `.cnr` from the same BAM and reference.
@@ -151,27 +167,23 @@ calibration has too few usable bins, BFBArchitect uses the existing
 only for plotting. `--no-plot` skips the PNG and still allows explicit
 `--cnr` calibration.
 
-### Optional arguments (deletion handling)
-- --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
-- --deletion: Enable deletion handling explicitly. This is the default and is retained for compatibility with older commands.
+### Path constraints in BAM mode
 
-### Optional arguments (both modes)
-- --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
-- --solver gurobi|mosek|cbc: ILP solver to use (default: autodetect)
-- -t / --threads <int>: Number of threads for the ILP solver (default: 8)
-- --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
-- --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions
-- --max-graph-segments <int>: (graph mode only) maximum number of graph segments allowed per graph-mode region (default: 100; use 0 to disable)
-- --cnr <.cnr file>: Use bin-level CNVkit data for plots and, in BAM mode, for normal-depth calibration. If omitted in BAM mode, the plot looks for a same-stem .cnr beside the .cns and falls back to graph copy numbers.
-- --no-plot: Skip PNG output.
-- -g / --gene <gtf_file>: Gene annotation for visualization.
-- --centromere <.bed file>: Path to a BED file of centromere regions (≥3 tab-separated columns: chrom, start, end). Multiple rows per chromosome are merged to a single midpoint. Falls back to built-in hg38 defaults if omitted. Example centromere BED files are packaged with BFBArchitect under `bfbarchitect.resources`.
+Long reads can show the order in which BFB segments occur. Path constraints
+are off by default. Add `--path-constraints` to prefer read-supported paths when
+reconstructions tie on their copy-number and foldback fit.
+
+```bash
+BFBArchitect.py --bam sample.bam --cns sample.cns --region chr11:100000000-103000000 --output_prefix sample --path-constraints
+```
+
+`BFBArchitect-batch` accepts the same flag.
 
 ### Output
 - graph.txt: A text file describing the segment and structural variant information of a breakpoint graph constructed from the amplicon region. 
 - cycles.txt: A text file including the reconstructed BFB sequences. 
 - reads.txt: A text file storing information of supporting reads for structural variants.
-- `<output_prefix>_1.png`: A plot of the reconstructed sequence and copy-number profile. Graph mode includes `_BFB` in the prefix. Multiple candidates use numbered PNGs.
+- `<output_prefix>.png` for one sequence, or `<output_prefix>_1.png`, `<output_prefix>_2.png`, and so on for multiple sequences. The plots show the BFB structure and copy-number profile. Graph mode includes `_BFB` in the prefix.
 
 ## Sample run
 Please download the sample input from this [link](https://drive.google.com/file/d/1OVAKD8kiH3vK9e2hE6YecMIoAulS_oId/view?usp=sharing), 
@@ -218,8 +230,8 @@ The following files will be output:
     ...
    ```
 
-The command also creates `sample_1.png` and picks up `sample.sorted.cnr` next to `sample.sorted.cns`.
-![Visualization generated by BFBArchitect](https://github.com/AmpliconSuite/BFBArchitect/blob/main/sample/sample_1.png)
+The command also creates `sample.png` and picks up `sample.sorted.cnr` next to `sample.sorted.cns`.
+![Visualization generated by BFBArchitect](https://raw.githubusercontent.com/AmpliconSuite/BFBArchitect/main/sample/sample.png)
 
 ## Library usage
 
@@ -301,74 +313,12 @@ write_bfb_cycles(prefix + '_cycles.txt', new_segments, BFB_strings, scores, mult
 visualize_BFB(prefix + '_cycles.txt', prefix + '_graph.txt', None, prefix)
 ```
 
+Python callers with pre-segmented inputs can pass
+`read_paths=[ReadPath((2, -2, 2), support=5)]` to `reconstruct_bfb`. Import
+`ReadPath` from `bfbarchitect` and use signed IDs from the final segment list.
+
 ## Contact
 BFBArchitect is developed and maintained by Bafna Lab at UC San Diego. Please raise an issue or reach out to chl221@ucsd.edu if you have any questions. 
 
 ## License
 This project is is licensed under the BSD 3-Clause License - see the [LICENSE.txt](https://github.com/AmpliconSuite/BFBArchitect/blob/main/LICENSE) file for details
-
-### Path constraints in BAM mode
-
-Pass `--path-constraints` to `BFBArchitect.py` in BAM mode or to `BFBArchitect-batch` to
-extract ordered paths through the **final BFB segments** from primary and
-supplementary alignments and their `SA` tags. By default, BAM runs skip read-path
-extraction. Python callers can enable it with `reconstruct_bfb_from_bam(..., use_read_paths=True)`.
-Paths contain signed, one-based segment occurrences: for
-example, `2+,2-,2+` retains all three visits to segment 2. A path and its reverse
-complement represent the same evidence. Matching requires the full contiguous
-path in a linear reconstruction; it never wraps around the ends.
-
-The optimization has three priorities:
-
-1. Minimize the existing CN/foldback ILP objective.
-2. Among proven primary-optimal solutions, maximize the summed read support of
-   satisfied paths. Conflicting paths are soft evidence; they cannot worsen the
-   primary fit. A distinct path contributes its support once per reconstruction.
-3. For CBC, apply the existing deterministic tie-break among equally supported
-   solutions.
-
-CBC, Gurobi and MOSEK support this secondary objective. All optimization passes
-share the original solve time budget. If the primary optimum is not proved, the
-read tie-break is skipped. If the read optimization runs out of time, a warning
-is logged and the best available feasible incumbent is retained; optimal read
-support and completed CBC canonicalization are then not guaranteed. With no
-usable read paths, reconstruction follows the existing solver behavior.
-
-The initial extractor is deliberately conservative: it requires at least three
-segment occurrences, MAPQ at least `--min_mapq` (default 20), and at least 500
-matched bases at each alignment endpoint (weak segment overhangs are trimmed). Successive alignment query intervals may
-have at most 100 bases of gap or overlap. Low-quality alignments, matched bases
-outside the modeled segments, or larger query discontinuities break a chain.
-Secondary alignments are excluded. Matched CIGAR bases support segment visits;
-deletions/skips alone do not. Duplicate BAM records and `SA` entries are
-collapsed by their reference/query spans. Actual BAM records take priority over approximate `SA` CIGARs; each read name supports a distinct path at most once. A read can
-support different paths if its chain is broken into multiple usable pieces, so
-total path support is not necessarily a count of unique reads. Short segments
-and imperfect alignments can therefore leave little usable path evidence.
-
-The cycles file lists each constraint, its support and whether any reported
-reconstruction satisfies it. Each `Path=` line records its own exact
-`Path_constraints_satisfied`, `Read_path_support_satisfied`, and
-`Read_path_support_total`. These fields are recomputed from the emitted signed
-sequence. The existing `Score` calculation is unchanged; selected strings and
-therefore their downstream scores can change within a primary ILP tie.
-Visualization accepts the additional metadata. Graph-only reconstruction has
-no BAM evidence and keeps its existing behavior.
-
-For pre-segmented Python workflows, pass paths explicitly. Coordinates must be
-those of the **final** segments; native BFB segment endpoints are inclusive.
-Do not reuse paths after trimming or renumbering segments.
-
-```python
-from bfbarchitect import ReadPath, read_paths_from_bam, read_path_metrics, reconstruct_bfb
-
-# Or obtain these from an indexed BAM and your final segment list:
-# paths = read_paths_from_bam('reads.bam', segments, min_mapq=20,
-#                             min_overlap=500, max_query_gap=100)
-paths = [ReadPath((2, -2, 2), support=5)]
-strings, scores, multiplicity = reconstruct_bfb(
-    segments, cn, lf, rf, centromere_pos, solver='cbc', read_paths=paths)
-for sequence in strings:
-    print(read_path_metrics(sequence, paths))
-# Supply the same paths to write_bfb_cycles(..., read_paths=paths) for reporting.
-```

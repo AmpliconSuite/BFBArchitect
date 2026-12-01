@@ -279,7 +279,8 @@ def find_bfb_plot(row: pd.Series) -> Path | None:
     root = Path(row["cohort_root"])
     out_dir = root / "bfbarchitect_outputs"
     prefix = f"{row['sample_name']}_{row['amplicon_number']}_"
-    candidates = sorted(out_dir.glob(prefix + "*_BFB_1.png"))
+    candidates = sorted(path for suffix in ("*_BFB.png", "*_BFB_1.png")
+                        for path in out_dir.glob(prefix + suffix))
     if not candidates:
         return None
     mode = row["bfbarchitect_mode"]
