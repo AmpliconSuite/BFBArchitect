@@ -161,10 +161,10 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
 
         def callback(problem, where):
             nonlocal cutoff_hit
-            if cutoff is not None and where == GRB.Callback.MIPNODE:
-                if (problem.cbGet(GRB.Callback.MIPNODE_NODCNT) == 0
-                        and problem.cbGet(GRB.Callback.MIPNODE_STATUS) == GRB.OPTIMAL
-                        and problem.cbGet(GRB.Callback.MIPNODE_OBJBND) + offset > cutoff + 1e-7):
+            # Gurobi can finish at the root without emitting a MIPNODE callback.
+            if cutoff is not None and where == GRB.Callback.MIP:
+                if (problem.cbGet(GRB.Callback.MIP_NODCNT) == 0
+                        and cutoff + 1e-7 < problem.cbGet(GRB.Callback.MIP_OBJBND) + offset < GRB.INFINITY):
                     cutoff_hit = True
                     problem.terminate()
             elif score_fn is not None and where == GRB.Callback.MIPSOL:
@@ -181,7 +181,7 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
 
         adapter.callSolver(model, callback=callback if cutoff is not None or score_fn is not None else None)
         optimal = native.Status == GRB.OPTIMAL
-        # A model solved in presolve can have no MIPNODE callback.
+        # A model solved entirely in presolve may not report a root bound.
         if cutoff is not None and optimal and native.NodeCount == 0 and native.ObjBound + offset > cutoff + 1e-7:
             cutoff_hit = True
         if cutoff_hit:
