@@ -1,7 +1,8 @@
-"""Single-sequence BFB reconstruction using interval endpoints."""
+"""BFB reconstruction using interval endpoints across all solvers."""
 import logging
 import time
-from pathlib import Path
+from contextlib import nullcontext
+from typing import NamedTuple, Optional
 
 
 if __package__:
@@ -9,11 +10,13 @@ if __package__:
         _add_variable, _build_bfb_string, _canonical_cbc_solution,
         _cbc_has_solution, _cbc_is_optimal, _solve_cbc,
     )
+    from bfbarchitect.read_paths import add_read_path_model, normalize_read_paths, path_is_satisfied, read_path_metrics
 else:
     from BFBSolver import (
         _add_variable, _build_bfb_string, _canonical_cbc_solution,
         _cbc_has_solution, _cbc_is_optimal, _solve_cbc,
     )
+    from read_paths import add_read_path_model, normalize_read_paths, path_is_satisfied, read_path_metrics
 
 
 UNSUPPORTED_FOLDBACK_COPY_PENALTY = 1.0
@@ -21,7 +24,7 @@ LOGGER = logging.getLogger('BFBArchitect')
 
 
 def _endpoint_model(cn_observed, left_observed, right_observed, direction, multiplicity, steps):
-    """Build the interval model and return its decoder and CBC tie-break order."""
+    """Build the interval model and expose its endpoint choices and decoder."""
     import pulp
 
     n = len(cn_observed)
@@ -116,11 +119,11 @@ def _endpoint_model(cn_observed, left_observed, right_observed, direction, multi
                 loss.append(UNSUPPORTED_FOLDBACK_COPY_PENALTY * predicted)
     model += pulp.lpSum(loss)
 
-    def decode():
-        return [(round(left[t].value()), round(right[t].value()), orientation[t], t) for t in times]
+    def decode(value=lambda var: var.value()):
+        return [(round(value(left[t])), round(value(right[t])), orientation[t], t) for t in times]
 
     ranks = ((t, (n + 1) * left[t] + right[t]) for t in range(2, steps + 1))
-    return model, decode, ranks
+    return model, decode, ranks, start, end, orientation
 
 
 def endpoint_timesteps(cn, left, right, multiplicity):
@@ -129,52 +132,181 @@ def endpoint_timesteps(cn, left, right, multiplicity):
     return max(1, round(max(scaled_max_cn, scaled_foldbacks + 1)))
 
 
-def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver,
-                         *, threads=8, log_file=None, verbose=False, max_time=900):
-    """Return one BFB sequence fitted to full-count observations."""
+class _EndpointResult(NamedTuple):
+    candidates: list
+    objective: Optional[float]
+    optimal: bool
+    cutoff_hit: bool = False
+
+
+def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file, verbose,
+                  pool_solutions, cutoff, score_fn):
+    import pulp
+    from gurobipy import GRB
+
+    pool_options = dict(PoolSearchMode=2, PoolSolutions=pool_solutions, PoolGap=0.0) if pool_solutions > 1 else {}
+    adapter = pulp.GUROBI(manageEnv=True, msg=bool(verbose or log_file), LogToConsole=int(verbose),
+                          logPath=str(log_file) if log_file else None, threads=threads, Seed=42, timeLimit=seconds,
+                          MIPGap=0, MIPGapAbs=0, FeasibilityTol=1e-8, IntFeasTol=1e-8,
+                          **pool_options)
+    cutoff_hit = False
+    try:
+        adapter.buildSolverModel(model)
+        native = model.solverModel
+        # PuLP adapters may omit the constant part of the objective.
+        offset = model.objective.constant - native.ObjCon
+        if pool_solutions > 1:
+            for variable in model.variables():
+                variable.solverVar.PoolIgnore = int(variable.name not in endpoint_choices)
+
+        def callback(problem, where):
+            nonlocal cutoff_hit
+            if cutoff is not None and where == GRB.Callback.MIPNODE:
+                if (problem.cbGet(GRB.Callback.MIPNODE_NODCNT) == 0
+                        and problem.cbGet(GRB.Callback.MIPNODE_STATUS) == GRB.OPTIMAL
+                        and problem.cbGet(GRB.Callback.MIPNODE_OBJBND) + offset > cutoff + 1e-7):
+                    cutoff_hit = True
+                    problem.terminate()
+            elif score_fn is not None and where == GRB.Callback.MIPSOL:
+                objective = problem.cbGet(GRB.Callback.MIPSOL_OBJ)
+                if objective >= GRB.INFINITY:
+                    return
+                sequence = _build_bfb_string(decode(lambda var: problem.cbGetSolution(var.solverVar)))
+                try:
+                    score = score_fn(sequence)
+                except Exception as exc:
+                    LOGGER.warning('Could not score the Gurobi incumbent: %s', exc)
+                else:
+                    LOGGER.info('  [incumbent] obj=%.4f score=%.4f', objective + offset, score)
+
+        adapter.callSolver(model, callback=callback if cutoff is not None or score_fn is not None else None)
+        optimal = native.Status == GRB.OPTIMAL
+        # A model solved in presolve can have no MIPNODE callback.
+        if cutoff is not None and optimal and native.NodeCount == 0 and native.ObjBound + offset > cutoff + 1e-7:
+            cutoff_hit = True
+        if cutoff_hit:
+            LOGGER.info('Gurobi endpoint root LP bound exceeded the configured cutoff.')
+            return _EndpointResult([], None, False, cutoff_hit=True)
+        if not native.SolCount:
+            return _EndpointResult([], None, False)
+
+        objective = native.ObjVal + offset
+        if pool_solutions == 1:
+            return _EndpointResult([decode(lambda var: var.solverVar.X)], objective, optimal)
+        value_attr = getattr(GRB.Attr, 'PoolNX', 'Xn')
+        objective_attr = getattr(GRB.Attr, 'PoolNObjVal', 'PoolObjVal')
+        schedules = []
+        for index in range(native.SolCount):
+            native.Params.SolutionNumber = index
+            if abs(native.getAttr(objective_attr) + offset - objective) <= 1e-7:
+                schedules.append(tuple(decode(lambda var: var.solverVar.getAttr(value_attr))))
+        return _EndpointResult(list(dict.fromkeys(schedules)), objective, optimal)
+    finally:
+        adapter.close()
+
+
+def _solve_once(model, decode, endpoint_choices, solver, *, seconds, deadline, threads,
+                log_file, verbose, pool_solutions, cutoff=None, score_fn=None):
     import pulp
 
-    steps = endpoint_timesteps(cn, left, right, multiplicity)
-    LOGGER.info('ILP timesteps: %d. Unsupported foldback penalty: %g per copy.',
-                steps, UNSUPPORTED_FOLDBACK_COPY_PENALTY)
-    model, decode, ranks = _endpoint_model(cn, left, right, direction, multiplicity, steps)
     if solver == 'gurobi':
-        from gurobipy import GRB
-
-        native_log = str(Path(log_file).with_suffix('.gurobi.log')) if log_file else None
-        adapter = pulp.GUROBI(msg=bool(verbose or native_log), LogToConsole=int(verbose),
-                              logPath=native_log, threads=threads, Seed=42, timeLimit=max_time,
-                              MIPGap=0, MIPGapAbs=0, FeasibilityTol=1e-8, IntFeasTol=1e-8)
-        try:
-            model.solve(adapter)
-            has_solution = model.solverModel.SolCount > 0
-            optimal = model.solverModel.Status == GRB.OPTIMAL
-        finally:
-            adapter.close()
-    elif solver == 'mosek':
+        return _solve_gurobi(model, decode, endpoint_choices, threads=threads, seconds=seconds,
+                             log_file=log_file, verbose=verbose, pool_solutions=pool_solutions,
+                             cutoff=cutoff, score_fn=score_fn)
+    if solver == 'mosek':
         import mosek
 
-        adapter = pulp.MOSEK(msg=verbose, timeLimit=max_time, options={
+        adapter = pulp.MOSEK(msg=bool(verbose or log_file), timeLimit=seconds, options={
             'MSK_IPAR_NUM_THREADS': threads, 'MSK_DPAR_MIO_TOL_REL_GAP': 0.0, 'MSK_DPAR_MIO_TOL_ABS_GAP': 0.0,
         })
-        model.solve(adapter)
+        with (open(log_file, 'a') if log_file else nullcontext()) as log:
+            if log:
+                adapter.setOutStream = log.write
+            model.solve(adapter)
         optimal = adapter.solsta == mosek.solsta.integer_optimal
         has_solution = optimal or adapter.solsta == mosek.solsta.prim_feas
     else:
-        deadline = time.monotonic() + max_time
-        result = _solve_cbc(model, max_time, threads, deadline)
+        result = _solve_cbc(model, seconds, threads, deadline)
         has_solution = _cbc_has_solution(model, result)
         optimal = _cbc_is_optimal(model, result)
-
     if not has_solution:
+        return _EndpointResult([], None, False)
+    return _EndpointResult([decode()], pulp.value(model.objective), optimal)
+
+
+def _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, deadline):
+    from pulp import PulpSolverError, lpSum
+
+    def support(schedule):
+        sequence = _build_bfb_string(schedule)
+        return read_path_metrics(sequence, paths)['support_satisfied']
+
+    best_support = max(map(support, primary.candidates))
+    incumbents = [schedule for schedule in primary.candidates if support(schedule) == best_support]
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        LOGGER.warning('Solver time budget exhausted before read-path tie-break.')
+        return _EndpointResult(incumbents, primary.objective, False)
+
+    template = _build_bfb_string([(1, len(start) // len(orientation), orientation[1], 1)])
+    variable_paths = [path for path in paths if not path_is_satisfied(template, path.segments)]
+    weighted = add_read_path_model(model, variable_paths, start, end, orientation,
+                                   lambda name: _add_variable(model, name, cat='Binary'))
+    if not weighted:
+        return primary
+    remaining = None if deadline is None else deadline - time.monotonic()
+    if remaining is not None and remaining <= 0:
+        LOGGER.warning('Solver time budget exhausted while building read-path constraints.')
+        return _EndpointResult(incumbents, primary.objective, False)
+
+    model += model.objective <= primary.objective + 1e-7, 'read_primary_objective'
+    model.setObjective(-lpSum(weighted))
+    try:
+        secondary = solve(remaining)
+    except PulpSolverError:
+        LOGGER.warning('Read-path tie-break failed; returning the best available incumbent.')
+        return _EndpointResult(incumbents, None, False)
+    if secondary.candidates and support(secondary.candidates[0]) >= best_support:
+        incumbents = secondary.candidates
+    if not secondary.optimal:
+        LOGGER.warning('Read-path tie-break did not prove optimality; returning the best available incumbent.')
+    return _EndpointResult(incumbents, secondary.objective, secondary.optimal)
+
+
+def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver, *, threads=8,
+                         log_file=None, verbose=False, max_time=900, read_paths=None,
+                         pool_solutions=1, min_lp_bound=None, score_fn=None):
+    """Fit full-count observations, then optionally optimize read support on tied fits."""
+    paths = normalize_read_paths(read_paths, len(cn))
+    steps = endpoint_timesteps(cn, left, right, multiplicity)
+    LOGGER.info('ILP timesteps: %d. Unsupported foldback penalty: %g per copy.',
+                steps, UNSUPPORTED_FOLDBACK_COPY_PENALTY)
+    model, decode, ranks, start, end, orientation = _endpoint_model(cn, left, right, direction, multiplicity, steps)
+    endpoint_choices = {var.name for var in start.values()} | {var.name for var in end.values()}
+    deadline = None if max_time is None else time.monotonic() + max_time
+
+    def solve(seconds, *, cutoff=None, score_fn=None):
+        return _solve_once(
+            model, decode, endpoint_choices, solver, seconds=seconds, deadline=deadline, threads=threads,
+            log_file=log_file, verbose=verbose, pool_solutions=pool_solutions, cutoff=cutoff, score_fn=score_fn)
+
+    # Users supply a bound per BFB subsequence. The model fits full counts.
+    cutoff = None if min_lp_bound is None else min_lp_bound * multiplicity
+    primary = solve(max_time, cutoff=cutoff, score_fn=score_fn)
+    if primary.cutoff_hit:
+        return [], None
+    if not primary.candidates:
         raise RuntimeError(f'{solver.upper()} did not return a feasible integer BFB solution')
-    objective_value = pulp.value(model.objective)
-    if solver == 'cbc' and optimal:
-        schedule = _canonical_cbc_solution(model, model.objective, objective_value,
-                                           ranks, decode, deadline, threads)
-    else:
-        schedule = decode()
-        if not optimal:
-            LOGGER.warning('%s did not prove the ILP objective optimal; using the best feasible sequence.',
-                           solver.upper())
-    return [_build_bfb_string(schedule)], objective_value
+
+    result = primary
+    if not primary.optimal:
+        LOGGER.warning('%s did not prove the ILP objective optimal; using the best feasible sequence.',
+                       solver.upper())
+    elif paths:
+        result = _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, deadline)
+
+    candidates = result.candidates
+    if solver == 'cbc' and result.optimal:
+        candidates = [_canonical_cbc_solution(model, model.objective, result.objective,
+                                              ranks, decode, deadline, threads)]
+    return [_build_bfb_string(schedule) for schedule in candidates], primary.objective

@@ -12,7 +12,7 @@ if __package__:
     from bfbarchitect.read_paths import ReadPath, normalize_read_paths, read_paths_from_bam, read_path_metrics
     from bfbarchitect._version import __version__
     from bfbarchitect.SVCaller import call_SVs
-    from bfbarchitect.BFBSolver import reconstruct_BFB_cbc, reconstruct_BFB_gurobi, reconstruct_BFB_mosek, check_BFB_string, print_BFB_string
+    from bfbarchitect.BFBSolver import check_BFB_string, print_BFB_string
     from bfbarchitect.datatypes import CHR_CENTRO, build_centromere_dict
     from bfbarchitect.endpoint import endpoint_timesteps, reconstruct_endpoint
     from bfbarchitect.utils import create_logger, get_normal_coverage, get_coverage_and_rc, get_chrom_length
@@ -20,7 +20,7 @@ else:  # run directly as a script from a source checkout
     from read_paths import ReadPath, normalize_read_paths, read_paths_from_bam, read_path_metrics
     from _version import __version__
     from SVCaller import call_SVs
-    from BFBSolver import reconstruct_BFB_cbc, reconstruct_BFB_gurobi, reconstruct_BFB_mosek, check_BFB_string, print_BFB_string
+    from BFBSolver import check_BFB_string, print_BFB_string
     from datatypes import CHR_CENTRO, build_centromere_dict
     from endpoint import endpoint_timesteps, reconstruct_endpoint
     from utils import create_logger, get_normal_coverage, get_coverage_and_rc, get_chrom_length
@@ -553,38 +553,22 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
                    min_lp_bound=_DEFAULT_LP_BOUND, auto_solver=False, warn=True, read_paths=None, *, multiplicity=1):
     logger = logging.getLogger('BFBArchitect')
 
-    read_kwargs = {'read_paths': read_paths} if read_paths else {}
-
     def _run(cur_solver):
-        # Keep explicit Gurobi cutoffs on the legacy objective scale.
-        legacy_cutoff = cur_solver == 'gurobi' and min_lp_bound not in (_DEFAULT_LP_BOUND, None)
-        if not multiple and not read_paths and not legacy_cutoff:
-            return reconstruct_endpoint(cn, lf, rf, start_segment, multiplicity, cur_solver,
-                                        threads=threads, log_file=log_file, verbose=verbose)
-
-        cn_scaled, lf_scaled, rf_scaled = ([value / multiplicity for value in counts] for counts in (cn, lf, rf))
         if multiple and cur_solver != 'gurobi' and warn:
             logger.warning(
                 f'--multiple requires Gurobi solution pools; continuing with '
                 f'single-solution {cur_solver.upper()} reconstruction.'
             )
-
-        if cur_solver == 'gurobi':
-            pool_solutions = 50 if multiple else 1
-            return reconstruct_BFB_gurobi(
-                cn_scaled, lf_scaled, rf_scaled, start_segment,
-                pool_solutions=pool_solutions, max_threads=threads,
-                log_file=log_file, verbose=verbose, score_fn=score_fn,
-                min_lp_bound=25 if min_lp_bound is _DEFAULT_LP_BOUND else min_lp_bound, **read_kwargs)
-        if cur_solver == 'mosek':
-            return reconstruct_BFB_mosek(
-                cn_scaled, lf_scaled, rf_scaled, start_segment,
-                max_threads=threads, log_file=log_file, verbose=verbose, **read_kwargs)
-
-        BFB_string, obj_val = reconstruct_BFB_cbc(
-            cn_scaled, lf_scaled, rf_scaled, start_segment,
-            max_threads=threads, **read_kwargs)
-        return [BFB_string], obj_val
+        cutoff = min_lp_bound
+        if cutoff is _DEFAULT_LP_BOUND:
+            cutoff = 25 if multiple or read_paths else None
+        native_log = str(Path(log_file).with_suffix('.gurobi.log')) if log_file and cur_solver == 'gurobi' else None
+        return reconstruct_endpoint(
+            cn, lf, rf, start_segment, multiplicity, cur_solver,
+            threads=threads, log_file=native_log, verbose=verbose, read_paths=read_paths,
+            pool_solutions=50 if multiple and cur_solver == 'gurobi' else 1,
+            min_lp_bound=cutoff, score_fn=score_fn,
+        )
 
     current_solver = solver
     while True:
@@ -1140,7 +1124,7 @@ def main():
     parser.add_argument("--centromere", help="Path to a BED file of centromere regions.", default=None)
     parser.add_argument("--verbose", help="Print all log messages to stdout in addition to the log file.", action='store_true')
     parser.add_argument("--min-lp-bound", type=float, default=_DEFAULT_LP_BOUND, dest='min_lp_bound',
-                        help="Use the legacy Gurobi ILP and stop if its root LP bound exceeds this value. "
+                        help="Stop Gurobi if the endpoint root LP bound per copy exceeds this value. "
                              "Multiple-candidate and read-path mode default to 25 with Gurobi. "
                              "Use 0 or a negative value to disable this cutoff.")
     parser.add_argument("--max-graph-segments", "--max-whole-graph-segments",

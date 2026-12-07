@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pulp
 import bfbarchitect.BFBSolver as solver
+import bfbarchitect.endpoint as endpoint
 import bfbarchitect.BFBArchitect as bfb
 import bfbarchitect.batch_run as batch
 from bfbarchitect.BFBArchitect import compute_bfb_scores
@@ -17,8 +18,8 @@ class CbcTieBreakTests(unittest.TestCase):
     cn, lf, rf = [2, 3], [0, 0], [0, 1]
 
     def test_default_canonicalizes_tied_solutions(self):
-        with patch.object(solver, '_canonical_cbc_sequences',
-                          wraps=solver._canonical_cbc_sequences) as canonical:
+        with patch.object(endpoint, '_canonical_cbc_solution',
+                          wraps=endpoint._canonical_cbc_solution) as canonical:
             sequence, objective = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
         canonical.assert_called_once()
@@ -102,21 +103,22 @@ class CbcTieBreakTests(unittest.TestCase):
 
     def test_interrupted_tiebreak_keeps_the_original_feasible_sequence(self):
         original_solve = pulp.LpProblem.solve
+        original_decode = endpoint._solve_once
         snapshots = []
+
+        def record_primary(*args, **kwargs):
+            result = original_decode(*args, **kwargs)
+            snapshots.append(solver._build_bfb_string(result.candidates[0]))
+            return result
 
         def interrupted(model, command):
             if snapshots:
                 return types.SimpleNamespace(has_solution=False,
                                              status=types.SimpleNamespace(name='TimeLimit'))
-            result = original_solve(model, command)
-            sequences = []
-            for var in model.variables():
-                if var.name.startswith('cs_') and var.value() > 0.5:
-                    sequences.append(tuple(map(int, var.name[3:].split('_'))))
-            snapshots.append(solver._build_bfb_string(sequences))
-            return result
+            return original_solve(model, command)
 
         with patch.object(pulp.LpProblem, 'solve', new=interrupted), \
+                patch.object(endpoint, '_solve_once', side_effect=record_primary), \
                 self.assertLogs('BFBArchitect', level='WARNING'):
             sequence, objective = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
@@ -132,7 +134,7 @@ class CbcTieBreakTests(unittest.TestCase):
                                          status=types.SimpleNamespace(name='TimeLimit'))
 
         with patch.object(pulp.LpProblem, 'solve', new=time_limited), \
-                patch.object(solver, '_canonical_cbc_sequences') as canonical, \
+                patch.object(endpoint, '_canonical_cbc_solution') as canonical, \
                 self.assertLogs('BFBArchitect', level='WARNING'):
             sequence, _ = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
@@ -183,13 +185,17 @@ class CbcProcessFailureTests(unittest.TestCase):
             self.options.append(command.options)
             if len(self.options) in failing_calls:
                 raise pulp.PulpSolverError('Pulp: Error while trying to execute')
-            result = original_solve(model, command)
-            if not self.primary:
-                self.primary = [tuple(map(int, var.name[3:].split('_'))) for var in model.variables()
-                                if var.name.startswith('cs_') and var.value() > 0.5]
+            return original_solve(model, command)
+
+        original_primary_solve = endpoint._solve_once
+
+        def record_primary(*args, **kwargs):
+            result = original_primary_solve(*args, **kwargs)
+            self.primary = result.candidates[0]
             return result
 
-        with patch.object(pulp.LpProblem, 'solve', new=solve):
+        with patch.object(pulp.LpProblem, 'solve', new=solve), \
+                patch.object(endpoint, '_solve_once', side_effect=record_primary):
             return solver.reconstruct_BFB_cbc(self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
 
     def test_primary_failure_retries_with_another_seed(self):

@@ -125,7 +125,7 @@ class SolverSelectionTests(unittest.TestCase):
             self.assertEqual(bfb.detect_solver(), "cbc")
 
     def test_multiple_with_non_gurobi_warns_and_runs_single_solution(self):
-        with patch.object(bfb, "reconstruct_BFB_cbc", return_value=([1], 0.0)) as cbc:
+        with patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
             with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
                 strings, obj_val = bfb._solve_bfb_ilp(
                     [1], [0], [0], 1,
@@ -133,7 +133,8 @@ class SolverSelectionTests(unittest.TestCase):
 
         self.assertEqual(strings, [[1]])
         self.assertEqual(obj_val, 0.0)
-        cbc.assert_called_once()
+        endpoint.assert_called_once()
+        self.assertEqual(endpoint.call_args.kwargs["pool_solutions"], 1)
         self.assertIn("--multiple requires Gurobi", logs.output[0])
 
     def test_multiplicity_is_independent_of_solver(self):
@@ -163,28 +164,26 @@ class SolverSelectionTests(unittest.TestCase):
         with patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
             self.assertEqual(bfb._solve_bfb_ilp([5], [0], [2], 1, "cbc", False,
                                                multiplicity=3), ([[1]], 0.0))
-        endpoint.assert_called_once_with([5], [0], [2], 1, 3, "cbc",
-                                         threads=8, log_file=None, verbose=False)
+        endpoint.assert_called_once_with(
+            [5], [0], [2], 1, 3, "cbc", threads=8, log_file=None, verbose=False,
+            read_paths=None, pool_solutions=1, min_lp_bound=None, score_fn=None)
 
-    def test_explicit_gurobi_cutoff_uses_the_legacy_scaled_model(self):
-        with patch.object(bfb, "reconstruct_BFB_gurobi", return_value=([], None)) as legacy, \
-             patch.object(bfb, "reconstruct_endpoint") as endpoint:
+    def test_explicit_gurobi_cutoff_uses_endpoint_with_full_counts(self):
+        with patch.object(bfb, "reconstruct_endpoint", return_value=([], None)) as endpoint:
             result = bfb._solve_bfb_ilp([6], [0], [3], 1, "gurobi", False,
                                         min_lp_bound=25, multiplicity=3)
         self.assertEqual(result, ([], None))
-        self.assertEqual(legacy.call_args.args, ([2.0], [0.0], [1.0], 1))
-        self.assertEqual(legacy.call_args.kwargs["min_lp_bound"], 25)
-        endpoint.assert_not_called()
+        self.assertEqual(endpoint.call_args.args, ([6], [0], [3], 1, 3, "gurobi"))
+        self.assertEqual(endpoint.call_args.kwargs["min_lp_bound"], 25)
 
     def test_gurobi_cutoff_falls_back_to_endpoint_on_cbc(self):
-        with patch.object(bfb, "reconstruct_BFB_gurobi",
-                          side_effect=RuntimeError("WLS network is unreachable")), \
-             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"), \
-             patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=[RuntimeError("WLS network is unreachable"), ([[1]], 0.0)]) as endpoint, \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"):
             result = bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False,
                                         min_lp_bound=25, auto_solver=True, warn=False)
         self.assertEqual(result, ([[1]], 0.0))
-        self.assertEqual(endpoint.call_args.args[5], "cbc")
+        self.assertEqual([call.args[5] for call in endpoint.call_args_list], ["gurobi", "cbc"])
 
     def test_auto_selected_gurobi_retries_cbc_on_token_failure(self):
         with patch.object(bfb, "reconstruct_endpoint",

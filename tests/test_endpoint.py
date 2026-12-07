@@ -13,3 +13,23 @@ class EndpointTests(unittest.TestCase):
                 strings, objective = reconstruct_endpoint(cn, left, right, direction, 3, 'cbc', threads=1)
                 self.assertEqual(strings, [sequence])
                 self.assertAlmostEqual(objective, 2.0)
+
+    def gurobi(self, cn, left, right, multiplicity, **kwargs):
+        try:
+            return reconstruct_endpoint(cn, left, right, 1, multiplicity, 'gurobi', threads=1, **kwargs)
+        except ImportError as exc:
+            self.skipTest(str(exc))
+        except Exception as exc:
+            if 'license' in str(exc).lower():
+                self.skipTest(str(exc))
+            raise
+
+    def test_pool_returns_distinct_endpoint_schedules_with_best_objective(self):
+        strings, objective = self.gurobi([2, 3], [0, 0], [0, 1], 1, pool_solutions=50)
+        self.assertCountEqual(strings, [[1, 2, -2, 2], [1, 2, -2, -1, 1, 2]])
+        self.assertAlmostEqual(objective, 3.0)
+
+    def test_gurobi_cutoff_uses_full_objective_including_fixed_join(self):
+        # One subsequence per interval, with one missing foldback at each end.
+        self.assertEqual(self.gurobi([3], [0], [0], 3, min_lp_bound=1.34), ([[1]], 4.0))
+        self.assertEqual(self.gurobi([3], [0], [0], 3, min_lp_bound=1.30), ([], None))
