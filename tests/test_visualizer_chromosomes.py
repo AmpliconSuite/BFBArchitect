@@ -108,6 +108,17 @@ class VisualizerChromosomeTests(unittest.TestCase):
                 if not with_cnr:
                     self.assertNotIn('--cnr None', (self.root / 'plot_visualization.log').read_text())
 
+    def test_cnr_without_overlapping_bins_uses_graph_copy_numbers(self):
+        _, _, cnr, _, _, _ = self.fixtures('chr7', 'chr17')
+        output = self.root / 'sample'
+        with patch.object(viz, 'plot_foldbacks', wraps=viz.plot_foldbacks) as foldbacks:
+            bfb._plot_reconstruction(str(output), cnr_file=cnr, gene=None, multiple=False,
+                                     centromere_dict=None)
+        self.assertTrue(output.with_suffix('.png').is_file())
+        self.assertEqual(foldbacks.call_args.args[2], 4.0)
+        self.assertIn('Using graph segment copy numbers.',
+                      (self.root / 'sample_visualization.log').read_text())
+
     def test_custom_centromere_is_used_with_either_prefix_style(self):
         for graph_chrom, bed_chrom in [('7', 'chr7'), ('chr7', '7')]:
             with self.subTest(graph=graph_chrom, bed=bed_chrom):

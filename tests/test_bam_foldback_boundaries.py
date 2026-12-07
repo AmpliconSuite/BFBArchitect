@@ -33,6 +33,17 @@ class BamFoldbackBoundaryTests(unittest.TestCase):
         self.assertEqual(solve.call_args.args[2],[0.0,2.0])
         self.assertEqual(sum('outside retained BFB segments' in line for line in logs.output),2)
 
+    def test_no_foldback_boundary_exits_before_segmentation(self):
+        for sv in (
+            SV('chr2', 200, '-', 'chr2', 250, '-'),
+            SV('chr1', 1003999, '+', 'chr1', 1004000, '+'),
+        ):
+            with self.subTest(sv=sv), self.assertLogs('BFBArchitect', level='INFO') as logs:
+                with self.assertRaises(SystemExit) as exit_result:
+                    self.run_preprocessing({sv: 5})
+            self.assertEqual(exit_result.exception.code, 0)
+            self.assertTrue(any('No foldback inversion found in this region' in line for line in logs.output))
+
     def test_missing_internal_left_boundary_still_raises(self):
         with self.assertRaisesRegex(ValueError,'inside a retained BFB segment'):
             self.run_preprocessing({SV('chr1',1500,'-','chr1',1500,'-'):5})

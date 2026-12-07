@@ -265,11 +265,8 @@ def main() -> int:
     )
     parser.add_argument("--no-tst", action="store_true", help="Disable TST injection")
     parser.add_argument("--whole-graph", action="store_true", help="Run whole graph mode")
-    parser.set_defaults(deletion=True)
-    parser.add_argument("--deletion", dest="deletion", action="store_true",
-                        help="Apply graph deletion-edge CN correction (default; retained for compatibility)")
     parser.add_argument("--no-deletion", dest="deletion", action="store_false",
-                        help="Disable graph deletion-edge CN correction")
+                        help="Disable graph deletion-edge CN correction (enabled by default).")
     parser.add_argument("--show-tst-report", action="store_true", help="Print TST report")
     parser.add_argument("--show-segments", action="store_true", help="Print raw sequence segments")
     parser.add_argument("--verbose", action="store_true", help="Show verbose segmentation trace")

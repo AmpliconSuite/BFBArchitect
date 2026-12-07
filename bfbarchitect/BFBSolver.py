@@ -82,25 +82,30 @@ def _cbc_sequences(cs):
 
 
 def _canonical_cbc_sequences(model, cs, objective, objective_value, deadline, max_threads):
-    """Lexicographically minimize (i, j, direction) at successive time points.
+    """Lexicographically minimize (i, j, direction) at successive time points."""
+    from pulp import lpSum
 
-    Each prefix is proved optimal before it is fixed. Auxiliary ILP variables
-    need not be unique. All solves share the original solve time budget.
-    """
-    from pulp import PulpSolverError, lpSum
-
-    incumbent = _cbc_sequences(cs)
-    model += objective <= objective_value + 1e-7, 'canonical_primary_objective'
     choices = sorted({tuple(map(int, key.split('_')[:3])) for key in cs})
     ranks = {choice: rank for rank, choice in enumerate(choices)}
     times = sorted({int(key.rsplit('_', 1)[1]) for key in cs})
-    for t in times[1:]:  # time 1 is fixed by the initial-sequence constraint
+    order = ((t, lpSum(ranks[tuple(map(int, key.split('_')[:3]))] * var
+                       for key, var in cs.items() if int(key.rsplit('_', 1)[1]) == t))
+             for t in times[1:])
+    return _canonical_cbc_solution(model, objective, objective_value, order,
+                                   lambda: _cbc_sequences(cs), deadline, max_threads)
+
+
+def _canonical_cbc_solution(model, objective, objective_value, order, decode, deadline, max_threads):
+    """Fix each proved-optimal prefix within the original CBC time budget."""
+    from pulp import PulpSolverError
+
+    incumbent = decode()
+    model += objective <= objective_value + 1e-7, 'canonical_primary_objective'
+    for t, rank_objective in order:
         remaining = None if deadline is None else deadline - _time.monotonic()
         if remaining is not None and remaining <= 0:
             LOGGER.warning('CBC time budget exhausted before deterministic tie-break completed; returning the last feasible solution.')
             break
-        rank_objective = lpSum(ranks[tuple(map(int, key.split('_')[:3]))] * var
-                               for key, var in cs.items() if int(key.rsplit('_', 1)[1]) == t)
         model.setObjective(rank_objective)
         try:
             result = _solve_cbc(model, remaining, max_threads, deadline)
@@ -110,10 +115,11 @@ def _canonical_cbc_sequences(model, cs, objective, objective_value, deadline, ma
         if not _cbc_is_optimal(model, result):
             LOGGER.warning('CBC deterministic tie-break did not finish; returning the last feasible solution.')
             break
-        incumbent = _cbc_sequences(cs)
+        incumbent = decode()
         rank = round(rank_objective.value())
         model += rank_objective == rank, f'canonical_prefix_{t}'
     return incumbent
+
 
 
 def _read_path_cbc(model, cs, paths, initial, objective, objective_value, deadline, threads):

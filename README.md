@@ -73,11 +73,13 @@ MOSEK remains available as the second automatic choice. Its default license loca
 Automatic selection uses Gurobi, then MOSEK, then the open-source CBC solver (slower, no solution pool). If an automatically selected commercial solver later fails because its license, network, or remote service is unavailable, BFBArchitect logs the failure and retries the next available solver. The solver can also be set explicitly via `--solver gurobi|mosek|cbc`; explicit requests are strict and do not silently switch solvers.
    
 
+The default reconstruction chooses the start and end segments at each ILP timestep and returns one BFB sequence per region. BFBArchitect uses the smallest positive integer multiplicity that gives at most 12 ILP timesteps. The objective sums absolute CN and foldback count errors and adds one point per unsupported foldback copy. The downstream BFB score is computed after reconstruction.
+
 ### CBC reproducibility
 
 CBC automatically selects a canonical sequence when several solutions tie on the primary ILP objective. It preserves that objective within numerical tolerance, then lexicographically minimizes each consecutive block's `(start segment, end segment, direction)` in time order. This makes the returned string and downstream score reproducible across CBC builds when all stages finish. Canonical selection does not minimize the downstream score.
 
-The additional solves can take substantially longer and share the existing CBC time budget (900 seconds by default). If proof of optimality or the tie-break cannot finish, a warning is logged and the last feasible solution is returned without a reproducibility guarantee. If the CBC process aborts, the solve is retried with another random seed, up to three attempts. No additional CLI or Python argument is required. Gurobi and MOSEK behavior is unchanged.
+The additional solves can take substantially longer and share the existing CBC time budget (900 seconds by default). If proof of optimality or the tie-break cannot finish, a warning is logged and the last feasible solution is returned without a reproducibility guarantee. If the CBC process aborts, the solve is retried with another random seed, up to three attempts. No additional CLI or Python argument is required.
 
 
 ## Running
@@ -135,11 +137,11 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 
 ### Optional arguments (deletion handling)
 - --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
-- --deletion: Enable deletion handling explicitly. This is the default and is retained for compatibility with older commands.
 
 ### Optional arguments (both modes)
 - --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
 - --solver gurobi|mosek|cbc: ILP solver to use (default: autodetect)
+- --min-lp-bound <float>: Use the legacy Gurobi model and stop if its root LP bound exceeds this threshold. Gurobi multiple-candidate and read-path searches default to a threshold of 25. Use 0 or a negative value to disable the cutoff.
 - -t / --threads <int>: Number of threads for the ILP solver (default: 8)
 - --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
 - --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions

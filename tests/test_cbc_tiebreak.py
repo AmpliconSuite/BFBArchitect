@@ -45,8 +45,14 @@ class CbcTieBreakTests(unittest.TestCase):
         self.assertNotIn('--deterministic-cbc', batch.build_parser().format_help())
 
     def test_automatic_fallback_to_cbc_is_deterministic(self):
-        with patch.object(bfb, 'reconstruct_BFB_gurobi',
-                          side_effect=RuntimeError('Gurobi license unavailable')), \
+        reconstruct_endpoint = bfb.reconstruct_endpoint
+
+        def call_endpoint(cn, lf, rf, direction, multiplicity, backend, **kwargs):
+            if backend == 'gurobi':
+                raise RuntimeError('Gurobi license unavailable')
+            return reconstruct_endpoint(cn, lf, rf, direction, multiplicity, backend, **kwargs)
+
+        with patch.object(bfb, 'reconstruct_endpoint', side_effect=call_endpoint), \
                 patch.object(bfb, '_detect_non_gurobi_solver', return_value='cbc'):
             strings, objective = bfb._solve_bfb_ilp(
                 self.cn, self.lf, self.rf, 1, solver='gurobi', multiple=False,

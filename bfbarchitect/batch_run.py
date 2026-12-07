@@ -84,11 +84,8 @@ def build_parser():
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action="store_true")
     parser.add_argument("--path-constraints", action="store_true",
                         help="Use BAM read paths to break reconstruction ties (default: off).")
-    parser.set_defaults(deletion=True)
-    parser.add_argument("--deletion", dest="deletion", action="store_true",
-                        help="Enable deletion handling (default; retained for compatibility).")
     parser.add_argument("--no-deletion", dest="deletion", action="store_false",
-                        help="Disable deletion handling.")
+                        help="Disable deletion correction (enabled by default).")
     parser.add_argument("--coverage", help="Sequencing coverage (if provided, estimation from cns will be skipped)",
                         type=float, default=None)
     parser.add_argument("--multiple", help="Reconstruct multiple BFB candidates", action="store_true")

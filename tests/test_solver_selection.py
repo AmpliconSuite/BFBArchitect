@@ -136,67 +136,88 @@ class SolverSelectionTests(unittest.TestCase):
         cbc.assert_called_once()
         self.assertIn("--multiple requires Gurobi", logs.output[0])
 
-    def test_auto_selected_gurobi_retries_cbc_on_token_failure(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_gurobi",
-            side_effect=RuntimeError("Could not resolve host: token.gurobi.com"),
-        ) as gurobi, \
-             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"), \
-             patch.object(bfb, "reconstruct_BFB_cbc", return_value=([1], 0.0)) as cbc:
-            with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
-                strings, obj_val = bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="gurobi", multiple=False, auto_solver=True)
+    def test_multiplicity_is_independent_of_solver(self):
+        segments = [('chr1', 1, 100, 31), ('chr1', 101, 200, 9)]
+        for backend in ('gurobi', 'cbc', 'mosek'):
+            with self.subTest(solver=backend), patch.object(bfb, '_solve_bfb_ilp', return_value=([], 0)):
+                _, _, multiplicity = bfb.reconstruct_bfb(
+                    segments, [30, 8], [0, 0], [0, 0], 0, solver=backend, silent=True)
+                self.assertEqual(multiplicity, 3)
 
-        self.assertEqual(strings, [[1]])
-        self.assertEqual(obj_val, 0.0)
-        gurobi.assert_called_once()
-        cbc.assert_called_once()
+    def test_multiplicity_uses_the_rounded_timestep_limit(self):
+        for cn, foldbacks, expected in (
+            (12, 0, 1),
+            (13, 0, 2),
+            (25, 0, 2),
+            (26, 0, 3),
+            (1, 11, 1),
+            (1, 12, 2),
+            (1, 23, 2),
+            (1, 24, 3),
+            (59, 63, 6),
+        ):
+            with self.subTest(cn=cn, foldbacks=foldbacks):
+                self.assertEqual(bfb._choose_multiplicity([cn], [foldbacks], [0]), expected)
+
+    def test_default_uses_endpoint_with_full_counts(self):
+        with patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
+            self.assertEqual(bfb._solve_bfb_ilp([5], [0], [2], 1, "cbc", False,
+                                               multiplicity=3), ([[1]], 0.0))
+        endpoint.assert_called_once_with([5], [0], [2], 1, 3, "cbc",
+                                         threads=8, log_file=None, verbose=False)
+
+    def test_explicit_gurobi_cutoff_uses_the_legacy_scaled_model(self):
+        with patch.object(bfb, "reconstruct_BFB_gurobi", return_value=([], None)) as legacy, \
+             patch.object(bfb, "reconstruct_endpoint") as endpoint:
+            result = bfb._solve_bfb_ilp([6], [0], [3], 1, "gurobi", False,
+                                        min_lp_bound=25, multiplicity=3)
+        self.assertEqual(result, ([], None))
+        self.assertEqual(legacy.call_args.args, ([2.0], [0.0], [1.0], 1))
+        self.assertEqual(legacy.call_args.kwargs["min_lp_bound"], 25)
+        endpoint.assert_not_called()
+
+    def test_gurobi_cutoff_falls_back_to_endpoint_on_cbc(self):
+        with patch.object(bfb, "reconstruct_BFB_gurobi",
+                          side_effect=RuntimeError("WLS network is unreachable")), \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"), \
+             patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
+            result = bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False,
+                                        min_lp_bound=25, auto_solver=True, warn=False)
+        self.assertEqual(result, ([[1]], 0.0))
+        self.assertEqual(endpoint.call_args.args[5], "cbc")
+
+    def test_auto_selected_gurobi_retries_cbc_on_token_failure(self):
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=[RuntimeError("Could not resolve host: token.gurobi.com"), ([[1]], 0.0)]) as endpoint, \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"):
+            with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
+                result = bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True)
+
+        self.assertEqual(result, ([[1]], 0.0))
+        self.assertEqual([call.args[5] for call in endpoint.call_args_list], ["gurobi", "cbc"])
         self.assertIn("retrying with CBC solver", logs.output[0])
 
     def test_auto_selected_gurobi_retries_mosek(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_gurobi",
-            side_effect=RuntimeError("WLS network is unreachable"),
-        ) as gurobi, \
-             patch.object(bfb, "_detect_non_gurobi_solver", return_value="mosek"), \
-             patch.object(bfb, "reconstruct_BFB_mosek", return_value=([[1]], 0.0)) as mosek, \
-             patch.object(bfb, "reconstruct_BFB_cbc") as cbc:
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=[RuntimeError("WLS network is unreachable"), ([[1]], 0.0)]) as endpoint, \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="mosek"):
             with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
-                strings, obj_val = bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="gurobi", multiple=False, auto_solver=True)
+                result = bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True)
 
-        self.assertEqual(strings, [[1]])
-        self.assertEqual(obj_val, 0.0)
-        gurobi.assert_called_once()
-        mosek.assert_called_once()
-        cbc.assert_not_called()
+        self.assertEqual(result, ([[1]], 0.0))
+        self.assertEqual([call.args[5] for call in endpoint.call_args_list], ["gurobi", "mosek"])
         self.assertIn("retrying with MOSEK solver", logs.output[0])
 
     def test_auto_selection_retries_cbc_when_mosek_license_fails(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_gurobi",
-            side_effect=RuntimeError("WLS network is unreachable"),
-        ), patch.object(bfb, "_detect_non_gurobi_solver", return_value="mosek"), \
-             patch.object(
-                 bfb,
-                 "reconstruct_BFB_mosek",
-                 side_effect=RuntimeError("MOSEK license server is not responding"),
-             ) as mosek, \
-             patch.object(bfb, "reconstruct_BFB_cbc", return_value=([1], 0.0)) as cbc:
+        failures = [RuntimeError("WLS network is unreachable"),
+                    RuntimeError("MOSEK license server is not responding"), ([[1]], 0.0)]
+        with patch.object(bfb, "reconstruct_endpoint", side_effect=failures) as endpoint, \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="mosek"):
             with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
-                strings, obj_val = bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="gurobi", multiple=False, auto_solver=True)
+                result = bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True)
 
-        self.assertEqual(strings, [[1]])
-        self.assertEqual(obj_val, 0.0)
-        mosek.assert_called_once()
-        cbc.assert_called_once()
+        self.assertEqual(result, ([[1]], 0.0))
+        self.assertEqual([call.args[5] for call in endpoint.call_args_list], ["gurobi", "mosek", "cbc"])
         self.assertEqual(len(logs.output), 2)
         self.assertIn("retrying with MOSEK solver", logs.output[0])
         self.assertIn("retrying with CBC solver", logs.output[1])
@@ -204,69 +225,43 @@ class SolverSelectionTests(unittest.TestCase):
     def test_gurobi_network_error_code_triggers_automatic_fallback(self):
         error = RuntimeError("remote service unavailable")
         error.errno = 10022
-        with patch.object(bfb, "reconstruct_BFB_gurobi", side_effect=error), \
-             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"), \
-             patch.object(bfb, "reconstruct_BFB_cbc", return_value=([1], 0.0)) as cbc:
-            bfb._solve_bfb_ilp(
-                [1], [0], [0], 1,
-                solver="gurobi", multiple=False, auto_solver=True, warn=False)
-        cbc.assert_called_once()
+        with patch.object(bfb, "reconstruct_endpoint", side_effect=[error, ([[1]], 0.0)]) as endpoint, \
+             patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"):
+            bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True, warn=False)
+        self.assertEqual([call.args[5] for call in endpoint.call_args_list], ["gurobi", "cbc"])
 
     def test_non_availability_solver_error_is_not_retried(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_gurobi",
-            side_effect=RuntimeError("invalid model construction"),
-        ), patch.object(bfb, "reconstruct_BFB_cbc") as cbc:
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=RuntimeError("invalid model construction")) as endpoint:
             with self.assertRaisesRegex(RuntimeError, "invalid model construction"):
-                bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="gurobi", multiple=False, auto_solver=True)
-        cbc.assert_not_called()
+                bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True)
+        endpoint.assert_called_once()
 
     def test_inline_license_contents_are_redacted_from_fallback_log(self):
         license_text = "START_LICENSE\nFEATURE PTS highly-secret\nEND_LICENSE"
         with patch.dict(os.environ, {"MOSEKLM_LICENSE_FILE": license_text}, clear=True), \
-             patch.object(
-                 bfb,
-                 "reconstruct_BFB_mosek",
-                 side_effect=RuntimeError(f"Rejected {license_text}"),
-             ), patch.object(bfb, "reconstruct_BFB_cbc", return_value=([1], 0.0)):
+             patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=[RuntimeError(f"Rejected {license_text}"), ([[1]], 0.0)]):
             with self.assertLogs("BFBArchitect", level=logging.WARNING) as logs:
-                bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="mosek", multiple=False, auto_solver=True)
+                bfb._solve_bfb_ilp([1], [0], [0], 1, "mosek", False, auto_solver=True)
 
         combined_logs = "\n".join(logs.output)
         self.assertNotIn("highly-secret", combined_logs)
         self.assertIn("details redacted", combined_logs)
 
     def test_explicit_gurobi_does_not_fallback_on_token_failure(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_gurobi",
-            side_effect=RuntimeError("Could not resolve host: token.gurobi.com"),
-        ), \
-             patch.object(bfb, "reconstruct_BFB_cbc") as cbc:
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=RuntimeError("Could not resolve host: token.gurobi.com")) as endpoint:
             with self.assertRaisesRegex(RuntimeError, "token.gurobi.com"):
-                bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="gurobi", multiple=False, auto_solver=False)
-
-        cbc.assert_not_called()
+                bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=False)
+        endpoint.assert_called_once()
 
     def test_explicit_mosek_does_not_fallback_on_license_failure(self):
-        with patch.object(
-            bfb,
-            "reconstruct_BFB_mosek",
-            side_effect=RuntimeError("MOSEK license server is not responding"),
-        ), patch.object(bfb, "reconstruct_BFB_cbc") as cbc:
+        with patch.object(bfb, "reconstruct_endpoint",
+                          side_effect=RuntimeError("MOSEK license server is not responding")) as endpoint:
             with self.assertRaisesRegex(RuntimeError, "license server"):
-                bfb._solve_bfb_ilp(
-                    [1], [0], [0], 1,
-                    solver="mosek", multiple=False, auto_solver=False)
-
-        cbc.assert_not_called()
+                bfb._solve_bfb_ilp([1], [0], [0], 1, "mosek", False, auto_solver=False)
+        endpoint.assert_called_once()
 
 
 if __name__ == "__main__":
