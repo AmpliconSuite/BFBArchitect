@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from itertools import groupby
 from dataclasses import dataclass
 import logging
 import re
@@ -50,66 +51,48 @@ def read_path_metrics(sequence, read_paths):
                 support_total=sum(p.support for p in paths))
 
 
-def _automaton(path):
-    """Prefix matcher with an absorbing 'seen' state for path or its reverse."""
-    patterns = {tuple(path), reverse_path(path)}
-    prefixes = sorted({p[:i] for p in patterns for i in range(len(p))}, key=lambda p: (len(p), p))
-    index = {p: i for i, p in enumerate(prefixes)}
-    accepted = len(prefixes)
-    transitions = {}
+def add_read_path_model(model, read_paths, start, end, orientation, binary):
+    """Return weighted indicators for exact contiguous matches in either orientation."""
+    from pulp import lpSum
 
-    def advance(state, block):
-        for symbol in block:
-            if state == accepted:
-                break
-            key = (state, symbol)
-            if key not in transitions:
-                text = prefixes[state] + (symbol,)
-                if any(text[-len(p):] == p for p in patterns):
-                    destination = accepted
-                else:
-                    suffix = max((p for p in prefixes if not p or text[-len(p):] == p), key=len)
-                    destination = index[suffix]
-                transitions[key] = destination
-            state = transitions[key]
-        return state
-
-    return accepted + 1, accepted, advance
-
-
-def add_read_path_model(cs, read_paths, initial_sequence, binary, constrain):
-    """Encode exact matching over consecutive-sequence blocks for each solver.
-
-    Exactly one cs and prefix state are active at each time. Their joint
-    transition forces the next state. A path contributes its weight once only.
-    The adapters create binary variables and linear equalities/inequalities.
-    """
-    blocks, times = {}, set()
-    for key in cs:
-        i, j, direction, t = map(int, key.split('_'))
-        prefix = f'{i}_{j}_{direction}'
-        blocks[prefix] = tuple(range(i, j+1)) if direction == 0 else tuple(-x for x in range(j, i-1, -1))
-        times.add(t)
+    segment_count = len(start) // len(orientation)
     weighted = []
-    for pi, path in enumerate(read_paths):
-        if path_is_satisfied(initial_sequence, path.segments):
-            continue  # Constant across all primary-optimal solutions.
-        count, accepted, advance = _automaton(path.segments)
-        states = {(t, q): binary(f'rp_{pi}_{t}_{q}')
-                  for t in range(max(times)+1) for q in range(count)}
-        for t in range(max(times)+1):
-            constrain([(1, states[t, q]) for q in range(count)], 'eq', 1, f'rp_one_{pi}_{t}')
-        constrain([(1, states[0, 0])], 'eq', 1, f'rp_initial_{pi}')
-        for q in range(count):
-            groups = defaultdict(list)
-            for prefix, block in blocks.items():
-                groups[advance(q, block)].append(prefix)
-            for t in sorted(times):
-                for destination, prefixes in groups.items():
-                    terms = [(1, states[t, destination]), (-1, states[t-1, q])]
-                    terms += [(-1, cs[f'{prefix}_{t}']) for prefix in prefixes]
-                    constrain(terms, 'ge', -1, f'rp_step_{pi}_{t}_{q}_{destination}')
-        weighted.append((path.support, states[max(times), accepted]))
+    for index, path in enumerate(read_paths):
+        matches = []
+        for strand, pattern in enumerate(dict.fromkeys((path.segments, reverse_path(path.segments)))):
+            runs = [tuple(run) for _, run in groupby(pattern, key=lambda token: token > 0)]
+            if any(b != a + 1 for run in runs for a, b in zip(run, run[1:])):
+                continue
+            for first_step in range(1, len(orientation) - len(runs) + 2):
+                if (runs[0][0] < 0) != orientation[first_step]:
+                    continue
+
+                requirements = []
+                last_run = len(runs) - 1
+                for offset, run in enumerate(runs):
+                    step = first_step + offset
+                    low, high = sorted((abs(run[0]), abs(run[-1])))
+                    forward = run[0] > 0
+                    # The first run matches a suffix and the last matches a prefix.
+                    extend_left = (offset == 0 and forward) or (offset == last_run and not forward)
+                    extend_right = (offset == 0 and not forward) or (offset == last_run and forward)
+                    left_choices = range(1, low + 1) if extend_left else (low,)
+                    right_choices = range(high, segment_count + 1) if extend_right else (high,)
+                    requirements.append(lpSum(start[step, i] for i in left_choices))
+                    requirements.append(lpSum(end[step, i] for i in right_choices))
+
+                match = binary(f'read_match_{index}_{strand}_{first_step}')
+                for requirement in requirements:
+                    model += match <= requirement
+                model += match >= lpSum(requirements) - len(requirements) + 1
+                matches.append(match)
+
+        if matches:
+            supported = binary(f'read_supported_{index}')
+            model += supported <= lpSum(matches)
+            for match in matches:
+                model += supported >= match
+            weighted.append(path.support * supported)
     return weighted
 
 

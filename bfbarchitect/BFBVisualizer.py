@@ -3,6 +3,8 @@ import argparse
 import pandas as pd
 from pathlib import Path
 import hashlib
+import sys
+from matplotlib.font_manager import fontManager
 
 if __package__:
     from bfbarchitect.datatypes import SV, CHR_CENTRO, build_centromere_dict
@@ -11,10 +13,18 @@ else:  # run directly as a script from a source checkout
     from datatypes import SV, CHR_CENTRO, build_centromere_dict
     from utils import create_logger
 
-font = {'family' : 'Arial',
-        'size'   : 12}
-plt.rc('font', **font)
-plt.rcParams['pdf.fonttype'] = 42
+# Matplotlib's system font scan may miss fonts installed in the Python environment.
+for font_file in sorted((Path(sys.prefix) / 'fonts').glob('arial*.ttf')):
+    fontManager.addfont(font_file)
+
+plt.rcParams.update({
+    'font.family': 'sans-serif',
+    'font.sans-serif': ['Arial', 'Liberation Sans', 'DejaVu Sans'],
+    'font.size': 12,
+    'text.hinting': 'force_autohint',
+    'text.hinting_factor': 8,
+    'pdf.fonttype': 42,
+})
 
 
 def _chrom_key(chrom):
@@ -325,7 +335,7 @@ def plot_structure(ax, score, segments_coordinates, max_y,max_x, foldbacks):
     ax.annotate('x'+str(score['Multiplicity']), xy = (ax.get_xlim()[1]-0.08*max_x, 0.90*ax.get_ylim()[1]),weight = 'bold',ha = 'center')
 
 def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotation=None,
-                  deletion=None, pdf=False, multiple=False, centromere=None, *, centromere_dict=None):
+                  deletion=None, pdf=False, multiple=False, centromere=None, *, centromere_dict=None, fallback_to_graph=False):
     logger = create_logger('BFBVisualizer', f'{output_prefix}_visualization.log')
     logger.info(f'Command: python {Path(__file__).resolve()} --graph {graph_file} --cycle {cycle_file} --output_prefix {output_prefix}' + (f' --cnr {cnr_file}' if cnr_file else '') + (f' --deletion {deletion}' if deletion else '')
             + (f' --gene {gene_annotation}' if gene_annotation else '') + (f' --pdf' if pdf else ''))
@@ -336,16 +346,14 @@ def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotati
     segments_coordinates = parse_segment_coordinates(graph_file, seg_num)
     chrom , start , end = detect_start_end(segments_coordinates)
     foldbacks_coordinate = parse_foldback_coordinate(graph_file, segments_coordinates, chrom, start, end)
-    if cnr_file == None:
-        x = []
-        y = []
-        x_ranges = []
-        for s in segments_coordinates.keys():
-            x.append((segments_coordinates[s]['start'] + segments_coordinates[s]['end'])//2)
-            x_ranges.append((segments_coordinates[s]['start'], segments_coordinates[s]['end']))
-            y.append(segments_coordinates[s]['cn'])
-    else:
-        x, x_ranges, y = extract_fcna(cnr_file, chrom, start, end)
+    x, x_ranges, y = extract_fcna(cnr_file, chrom, start, end) if cnr_file is not None else ([], [], [])
+    if not x and (cnr_file is None or fallback_to_graph):
+        if cnr_file is not None:
+            logger.info('No copy-number bins for chromosome %r in the plotted region. Using graph segment copy numbers.', chrom)
+        for segment in segments_coordinates.values():
+            x.append((segment['start'] + segment['end']) // 2)
+            x_ranges.append((segment['start'], segment['end']))
+            y.append(segment['cn'])
     if not x:
         raise ValueError(f"No copy-number bins for chromosome {chrom!r} in the plotted region")
     plot_span = genomic_plot_span(segments_coordinates, x_ranges)
@@ -398,7 +406,7 @@ def visualize_BFB(cycle_file, graph_file, cnr_file, output_prefix, gene_annotati
         plt.title(cell_line+' '+str(chrom)+arm, fontsize=16)
         suffix = f'_{index}' if numbered else ''
         filename = f'{output_prefix}{suffix}{extension}'
-        plt.savefig(filename, dpi=300, bbox_inches='tight')
+        fig.savefig(filename, dpi=300)
         plt.close()
         logger.info('Saved figure to %s', filename)
 

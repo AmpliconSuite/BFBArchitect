@@ -1,4 +1,3 @@
-import itertools
 import tempfile
 import types
 import unittest
@@ -9,10 +8,11 @@ import pulp
 import pysam
 import bfbarchitect.BFBArchitect as bfb
 import bfbarchitect.BFBSolver as solver
+import bfbarchitect.endpoint as endpoint
 from bfbarchitect.BFBVisualizer import parse_scores
 from bfbarchitect.read_paths import (
     ReadPath, normalize_read_paths, reverse_path, path_is_satisfied,
-    read_path_metrics, read_paths_from_bam, _automaton, _alignment, _project_alignment,
+    read_path_metrics, read_paths_from_bam, _alignment, _project_alignment,
 )
 
 
@@ -34,14 +34,6 @@ class ReadPathTests(unittest.TestCase):
         for path in [ReadPath(()), ReadPath((0,)), ReadPath((3,)), ReadPath((1,),0), ReadPath((1,),1.5)]:
             with self.subTest(path=path), self.assertRaises(ValueError):
                 normalize_read_paths([path], 2)
-
-    def test_automaton_matches_direct_search_across_block_boundaries(self):
-        for path in [(1,2,-2), (2,-2,2), (1,1,1), (1,-1), (2,)]:
-            _, accepted, advance = _automaton(path)
-            for length in range(6):
-                for text in itertools.product((-2,-1,1,2), repeat=length):
-                    state = advance(advance(0,text[:2]),text[2:])
-                    self.assertEqual(state == accepted, path_is_satisfied(text,path), (path,text))
 
 
 class BamPathTests(unittest.TestCase):
@@ -207,7 +199,7 @@ class SolverReadPathTests(unittest.TestCase):
         self.assertFalse(path_is_satisfied(string,(1,2,-2)))
 
     def test_no_evidence_does_not_add_a_read_model(self):
-        with patch.object(solver,'add_read_path_model') as build:
+        with patch.object(endpoint,'add_read_path_model') as build:
             self.solve([])
         build.assert_not_called()
 
@@ -223,40 +215,34 @@ class SolverReadPathTests(unittest.TestCase):
         self.assertEqual(limits[0],30)
         self.assertTrue(all(0 < b <= a for a,b in zip(limits,limits[1:])))
 
-    def test_failed_secondary_preserves_primary_incumbent(self):
-        original = solver._solve_cbc
-        snapshots = []
-        def interrupt(model, *args):
-            if snapshots:
-                raise pulp.PulpSolverError('simulated process failure')
-            result = original(model,*args)
-            snapshots.append(solver._build_bfb_string(solver._cbc_sequences({v.name[3:]:v for v in model.variables() if v.name.startswith('cs_')})))
-            return result
-        with patch.object(solver,'_solve_cbc',side_effect=interrupt), self.assertLogs('BFBArchitect',level='WARNING'):
-            sequence,value = self.solve([ReadPath((2,-2,2))])
-        self.assertEqual(sequence,snapshots[0])
-        self.assertEqual(value,3)
+    def test_interrupted_secondary_preserves_primary_incumbent(self):
+        original = endpoint._solve_once
+        for failure in (pulp.PulpSolverError('simulated process failure'),
+                        endpoint._EndpointResult([], None, False)):
+            primary = []
 
-    def test_time_limited_secondary_preserves_feasible_incumbent(self):
-        original = solver._solve_cbc
-        calls = []
-        def interrupt(model,*args):
-            if calls:
-                return types.SimpleNamespace(has_solution=False,status=types.SimpleNamespace(name='TimeLimit'))
-            result = original(model,*args)
-            calls.append(solver._build_bfb_string(solver._cbc_sequences({v.name[3:]:v for v in model.variables() if v.name.startswith('cs_')})))
-            return result
-        with patch.object(solver,'_solve_cbc',side_effect=interrupt), self.assertLogs('BFBArchitect',level='WARNING'):
-            sequence,value = self.solve([ReadPath((2,-2,2))])
-        self.assertEqual(sequence,calls[0])
-        self.assertEqual(value,3)
+            def interrupt(*args, **kwargs):
+                if not primary:
+                    result = original(*args, **kwargs)
+                    primary.append(result)
+                    return result
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+
+            with self.subTest(failure=failure), \
+                    patch.object(endpoint, '_solve_once', side_effect=interrupt), \
+                    self.assertLogs('BFBArchitect', level='WARNING'):
+                sequence, value = self.solve([ReadPath((2,-2,2))])
+                self.assertEqual(sequence, solver._build_bfb_string(primary[0].candidates[0]))
+                self.assertEqual(value, 3)
 
     def test_unproven_primary_skips_read_support(self):
-        original = solver._solve_cbc
+        original = endpoint._solve_cbc
         def interrupted(model,*args):
             original(model,*args)
             return types.SimpleNamespace(has_solution=True,status=types.SimpleNamespace(name='TimeLimit'))
-        with patch.object(solver,'_solve_cbc',side_effect=interrupted), patch.object(solver,'add_read_path_model') as build, self.assertLogs('BFBArchitect',level='WARNING'):
+        with patch.object(endpoint,'_solve_cbc',side_effect=interrupted), patch.object(endpoint,'add_read_path_model') as build, self.assertLogs('BFBArchitect',level='WARNING'):
             sequence,value = self.solve([ReadPath((2,-2,2))])
         build.assert_not_called()
         self.assertTrue(solver.check_BFB_string(sequence))
@@ -365,35 +351,48 @@ class BreakpointAnchorTests(unittest.TestCase):
 
 
 class ReadPathModelTests(unittest.TestCase):
-    def test_ilp_match_state_is_exact_for_both_objective_directions(self):
-        from bfbarchitect.read_paths import add_read_path_model
-        choices = {'1_2_0':(1,2),'2_2_1':(-2,),'2_2_0':(2,),'1_1_0':(1,)}
-        for selected in [('1_2_0','2_2_1','2_2_0'),('2_2_0','1_1_0','2_2_1'),
-                         ('2_2_0','2_2_1','2_2_0'),('1_1_0','1_1_0','1_1_0')]:
-            for direction in (-1,1):
-                with self.subTest(selected=selected,direction=direction):
-                    model = pulp.LpProblem('fixed_path',pulp.LpMinimize)
-                    cs = {f'{key}_{t}':solver._add_variable(model,f'cs_{key}_{t}',cat='Binary')
-                          for t in range(1,4) for key in choices}
-                    for t,key in enumerate(selected,1):
-                        for choice in choices:
-                            model += cs[f'{choice}_{t}'] == int(choice == key)
-                    def constrain(terms,sense,rhs,name):
-                        expr=pulp.lpSum(coef*var for coef,var in terms)
-                        model.addConstraint(expr == rhs if sense == 'eq' else expr >= rhs,name)
-                    weighted=add_read_path_model(cs,[ReadPath((2,-2,2),5)],(),
-                                                 lambda name:solver._add_variable(model,name,cat='Binary'),constrain)
-                    support=pulp.lpSum(coef*var for coef,var in weighted)
-                    model.setObjective(direction*support)
-                    model.solve(solver._cbc_command(10,1))
-                    text=sum((choices[key] for key in selected),())
-                    self.assertEqual(support.value(),5 if path_is_satisfied(text,(2,-2,2)) else 0)
+    def test_ilp_matches_direct_search_for_both_objective_directions(self):
+        paths = [
+            ReadPath((2, -2, 2), 1), ReadPath((1, 2, -2, -1, 1), 2),
+            ReadPath((-2, 2, 3), 4), ReadPath((1, 3), 8), ReadPath((2,), 16),
+            ReadPath((2, 3, -3), 32), ReadPath((2, 3, -3, -1, 1), 64),
+        ]
+        for schedule in (
+            [(1, 2, 0, 1), (2, 2, 1, 2), (2, 2, 0, 3)],
+            [(1, 3, 1, 1), (2, 3, 0, 2), (2, 3, 1, 3)],
+            [(1, 2, 0, 1), (1, 2, 1, 2), (1, 2, 0, 3)],
+            [(1, 1, 0, 1), (1, 1, 1, 2), (1, 1, 0, 3)],
+            [(1, 3, 0, 1), (1, 3, 1, 2), (1, 3, 0, 3)],
+        ):
+            sequence = solver._build_bfb_string(schedule)
+            expected = sum(path.support for path in paths if path_is_satisfied(sequence, path.segments))
+            for direction in (-1, 1):
+                with self.subTest(sequence=sequence, direction=direction):
+                    model = pulp.LpProblem('fixed_path', pulp.LpMinimize)
+
+                    def binary(name):
+                        return solver._add_variable(model, name, cat='Binary')
+
+                    starts, ends, orientation = {}, {}, {}
+                    for left, right, strand, step in schedule:
+                        orientation[step] = strand
+                        for segment in (1, 2, 3):
+                            starts[step, segment] = binary(f'start_{step}_{segment}')
+                            ends[step, segment] = binary(f'end_{step}_{segment}')
+                            model += starts[step, segment] == int(segment == left)
+                            model += ends[step, segment] == int(segment == right)
+                    support = pulp.lpSum(endpoint.add_read_path_model(
+                        model, paths, starts, ends, orientation, binary))
+                    model.setObjective(direction * support)
+                    status = model.solve(solver._cbc_command(10, 1))
+                    self.assertTrue(solver._cbc_is_optimal(model, status))
+                    self.assertEqual(support.value(), expected)
 
 
 class ReadTieBudgetTests(unittest.TestCase):
     def test_cbc_exhausted_primary_budget_skips_read_model(self):
         with patch.object(solver._time,'monotonic',side_effect=[0,31]), \
-                patch.object(solver,'add_read_path_model') as build, \
+                patch.object(endpoint,'add_read_path_model') as build, \
                 self.assertLogs('BFBArchitect',level='WARNING'):
             string,value = solver.reconstruct_BFB_cbc([2,3],[0,0],[0,1],1,max_threads=1,max_time=30,read_paths=[ReadPath((2,-2,2))])
         build.assert_not_called()
@@ -417,7 +416,7 @@ class ReadTieBudgetTests(unittest.TestCase):
         solve = getattr(solver,'reconstruct_BFB_'+name)
         try:
             with patch.object(solver._time,'monotonic',side_effect=[0,31]), \
-                    patch.object(solver,'add_read_path_model') as build:
+                    patch.object(endpoint,'add_read_path_model') as build:
                 strings,value = solve([2,3],[0,0],[0,1],1,max_threads=1,max_time=30,read_paths=[ReadPath((2,-2,2))])
         except ImportError as exc:
             self.skipTest(str(exc))
