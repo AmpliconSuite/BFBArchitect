@@ -9,7 +9,7 @@ from bfbarchitect.datatypes import SV
 
 
 class BamFoldbackBoundaryTests(unittest.TestCase):
-    def run_preprocessing(self, svs):
+    def run_preprocessing(self, svs, **kwargs):
         segments=[('chr1',1000,1999),('chr1',2000,2999)]
         with tempfile.TemporaryDirectory() as directory:
             prefix=str(Path(directory)/'test')
@@ -19,7 +19,7 @@ class BamFoldbackBoundaryTests(unittest.TestCase):
                     patch.object(bfb,'get_coverage_and_rc',return_value=(20,10)), \
                     patch.object(bfb,'_solve_bfb_ilp',return_value=([],0)) as solve:
                 bfb.reconstruct_bfb_from_bam('unused.bam','unused.cns','chr1:100-3999',prefix,
-                                             coverage=10,no_expansion=True,solver='cbc',centromere_dict={'chr1':0})
+                                             coverage=10,no_expansion=True,solver='cbc',centromere_dict={'chr1':0}, **kwargs)
             return solve
 
     def test_trimmed_flank_foldbacks_do_not_crash_or_change_retained_counts(self):
@@ -51,3 +51,16 @@ class BamFoldbackBoundaryTests(unittest.TestCase):
     def test_missing_internal_right_boundary_still_raises(self):
         with self.assertRaisesRegex(ValueError,'inside a retained BFB segment'):
             self.run_preprocessing({SV('chr1',2500,'+','chr1',2500,'+'):5})
+
+    def test_deletion_correction_requires_opt_in_and_preserves_foldbacks(self):
+        svs = {
+            SV('chr1', 1000, '-', 'chr1', 1000, '-'): 5,
+            SV('chr1', 1100, '+', 'chr1', 1900, '-'): 10,
+        }
+        default = self.run_preprocessing(svs)
+        disabled = self.run_preprocessing(svs, deletion=False)
+        enabled = self.run_preprocessing(svs, deletion=True)
+        self.assertEqual(default.call_args.args[0], [3, 3])
+        self.assertEqual(disabled.call_args.args, default.call_args.args)
+        self.assertEqual(enabled.call_args.args[0], [5, 3])
+        self.assertEqual(enabled.call_args.args[1:3], default.call_args.args[1:3])

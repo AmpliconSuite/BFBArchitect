@@ -95,11 +95,11 @@ Then run BFBArchitect to reconstruct potential BFB sequences for any genomic reg
 
 ### Usage
 ```
-BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect supports reconstructing BFB sequences at the whole-genome level, given CoRAL results at ```CoRAL_output_directory```: 
 ```
-BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--no-deletion] [--coverage <sequencing coverage>]
+BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--deletion] [--coverage <sequencing coverage>]
 ```
 BFBArchitect also supports reconstructing BFB sequences directly from an [AmpliconArchitect](https://github.com/AmpliconSuite/AmpliconArchitect) (or BFBArchitect) `_graph.txt` file, with no BAM or CNS file required. Three modes are supported:
 ```
@@ -112,8 +112,8 @@ BFBArchitect.py --graph <AA_graph.txt> --region chr7:120000000-125000000 --outpu
 # Treat all segments as one region — single output at <output_prefix>_BFB_*
 BFBArchitect.py --graph <AA_graph.txt> --whole_graph --output_prefix <dir/output_prefix>
 
-# Disable deletion handling, if needed for a control run
-BFBArchitect.py --graph <AA_graph.txt> --no-deletion --output_prefix <dir/output_prefix>
+# Enable optional deletion correction
+BFBArchitect.py --graph <AA_graph.txt> --deletion --output_prefix <dir/output_prefix>
 
 # Run the opposite of the computed BFB polarity
 BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/output_prefix>
@@ -136,7 +136,10 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 - --coverage <float>: Normal BAM depth. Overrides automatic estimation, including when a .cnr is available.
 
 ### Optional arguments (deletion handling)
-- --no-deletion: Disable deletion handling. Deletion handling is enabled by default in both BAM and graph modes. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
+Deletion correction is off by default in BAM, graph, and batch modes. Default reconstruction fits segment copy numbers and foldback counts.
+
+- --deletion: Enable deletion correction. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
+- --no-deletion: Explicitly disable deletion correction. Existing commands using this flag remain supported.
 
 ### Optional arguments (both modes)
 - --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
@@ -252,7 +255,7 @@ centromere_dict = build_centromere_dict()
 results = reconstruct_bfb_from_graph(
     'path/to/sample_graph.txt',
     centromere_dict=centromere_dict,
-    deletion=True,  # Optional; default is True. Set False for a no-deletion control.
+    deletion=False,  # Optional; set True to enable deletion correction.
     threads=8,    # Optional: number of ILP solver threads (default: 8)
     reverse_polarity=False,  # Optional: run the opposite computed polarity.
     silent=True   # Optional: suppress terminal output/logs

@@ -24,10 +24,10 @@ For a no-TST control:
 python tools/diagnose_bfb_graph.py path/to/*_graph.txt --no-tst
 ```
 
-For a no-deletion control:
+To compare optional deletion correction:
 
 ```bash
-python tools/diagnose_bfb_graph.py path/to/*_graph.txt --no-deletion --whole-graph
+python tools/diagnose_bfb_graph.py path/to/*_graph.txt --deletion --whole-graph
 ```
 
 ## Checklist
@@ -45,7 +45,7 @@ python tools/diagnose_bfb_graph.py path/to/*_graph.txt --no-deletion --whole-gra
    Look for over-splitting of high-CN plateaus or tails. Current reconstruction merging uses an absolute CN floor plus a relative tolerance. Foldback cut points remain hard boundaries.
 
 5. **Check deletion-edge correction when applicable.**
-   Same-chromosome `DEL` edges represent copies that skip the interval between breakpoints. Deletion correction is enabled by default. If the skipped sequence segment has depressed CN relative to both flanks, run a `--no-deletion` control to confirm that default correction removes the artifact before segmentation and vector construction.
+   Same-chromosome `DEL` edges represent copies that skip the interval between breakpoints. Deletion correction is off by default. If the skipped sequence segment has depressed CN relative to both flanks, compare the default run with `--deletion` to assess the effect before segmentation and vector construction.
 
 6. **Inspect `cn / lf / rf` vectors.**
    Verify foldbacks land on the expected segment boundary:
@@ -114,7 +114,7 @@ Check verbose output for `local_foldback_rescue`. If a foldback disappears, veri
 
 ### Deletion edges depress sequence CN
 
-AA graph sequence-edge CN counts copies that traverse the reference sequence. A same-chromosome `DEL` edge counts copies that skip the interval. In graph mode, deletion handling is enabled by default and adds the DEL-edge CN back to skipped sequence segments before merging and BFB vector construction. Use `--no-deletion` for a control run.
+AA graph sequence-edge CN counts copies that traverse the reference sequence. A same-chromosome `DEL` edge counts copies that skip the interval. In graph mode, `--deletion` enables adding the DEL-edge CN back to skipped sequence segments before merging and BFB vector construction. Deletion correction is off by default.
 
 Example pattern:
 

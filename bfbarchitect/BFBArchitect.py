@@ -770,7 +770,7 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
         if silent:
             logger.setLevel(old_level)
 
-def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=True, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None):
+def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=False, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None):
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     log_file = f'{output_prefix}.log'
@@ -780,7 +780,7 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
     solver, auto_solver = _resolve_solver(solver, logger)
     start_time = time.time()
     logger.info(f'Command: python {Path(__file__).resolve()} --bam {bam_fn} --cns {cns_fn} --region {region} --output_prefix {output_prefix}' +
-                 (' --segmentation' if segmentation else '') + (' --no-deletion' if not deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') + 
+                 (' --segmentation' if segmentation else '') + (' --deletion' if deletion else '') + (' --coverage ' + str(coverage) if coverage != None else '') +
                  (' --multiple' if multiple else '') + (' --no_expansion' if no_expansion else '') + (f' --min_sv_cn {min_sv_cn}' if min_sv_cn != 0.75 else '') + 
                  (f' --min_mapq {min_mapq}' if min_mapq != 20 else '') + (' --reverse_polarity' if reverse_polarity else '') +
                  (' --path-constraints' if use_read_paths else '') + (f' --cnr {cnr_fn}' if cnr_fn else ''))
@@ -923,7 +923,7 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
                                track_solve=False, min_lp_bound=_DEFAULT_LP_BOUND,
                                max_graph_segments=100,
                                max_whole_graph_segments=None,
-                               deletion=True, reverse_polarity=False):
+                               deletion=False, reverse_polarity=False):
     """
     Reconstruct BFB sequences from an AA-format _graph.txt file.
     """
@@ -1048,7 +1048,7 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
                        whole_graph=False, region=None, gene=None,
                        centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND,
                        max_graph_segments=100, max_whole_graph_segments=None,
-                       deletion=True, reverse_polarity=False, *, cnr_file=None, plot=True):
+                       deletion=False, reverse_polarity=False, *, cnr_file=None, plot=True):
     """CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file."""
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
@@ -1059,7 +1059,7 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
     if verbose:
         _add_stream_handler(logger)
     logger.info(f'Command: python {Path(__file__).resolve()} --graph {graph_fn} --output_prefix {output_prefix}' +
-                 (' --multiple' if multiple else '') + (' --whole_graph' if whole_graph else '') + (f' --region {region[0]}:{region[1]}-{region[2]}' if region else '') + 
+                 (' --multiple' if multiple else '') + (' --deletion' if deletion else '') + (' --whole_graph' if whole_graph else '') + (f' --region {region[0]}:{region[1]}-{region[2]}' if region else '') +
                  (f' --solver {solver}' if solver else ''))
     start_time = time.time()
     results = reconstruct_bfb_from_graph(
@@ -1110,8 +1110,12 @@ def main():
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
     parser.add_argument("--path-constraints", action='store_true',
                         help="Use BAM read paths to break reconstruction ties (default: off).")
-    parser.add_argument("--no-deletion", dest="deletion", action="store_false",
-                        help="Disable deletion correction (enabled by default).")
+    deletion_options = parser.add_mutually_exclusive_group()
+    deletion_options.add_argument("--deletion", action="store_true",
+                                  help="Enable deletion correction (default: off).")
+    deletion_options.add_argument("--no-deletion", dest="deletion", action="store_false",
+                                  help="Disable deletion correction (the default).")
+    parser.set_defaults(deletion=False)
     parser.add_argument("--coverage", help="Sequencing coverage.", type=float, default=None)
     parser.add_argument("--no_expansion", help="Keep the specified region without expansion", action='store_true')
     parser.add_argument("--min_sv_cn", type=float, default=0.75, help="Minimum copy number for SV calling.")

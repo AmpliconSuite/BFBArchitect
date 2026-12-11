@@ -1413,7 +1413,7 @@ def find_tst_foldbacks(svs, chrom_segs, shard_max_bp=5000, max_hops=5,
 def find_bfb_candidate_regions(graph_file, min_seg_size=50000, min_boundary_seg_size=10000,
                                 fb_dist_cut=50000, merge_gap=50000, merge_cn_tol=0.5,
                                 min_cn_step=0.5, merge_padding=150000,
-                                deletion=True, verbose=False):
+                                deletion=False, verbose=False):
     """
     Identify BFB-like candidate regions from an AA breakpoint graph file.
 
@@ -1447,7 +1447,8 @@ def find_bfb_candidate_regions(graph_file, min_seg_size=50000, min_boundary_seg_
     merge_padding : int
         Padding added to each side of a candidate before merging overlapping
         regions (default 150000).
-    deletion : bool
+    deletion : bool, optional
+        Disabled by default.
         If true, add deletion-edge CN back to skipped sequence segments before
         detecting BFB candidate regions.
 
@@ -1560,7 +1561,7 @@ def subsect_graph_for_region(graph_file, regions, fb_dist_cut=50000, cn_tol=1.0,
                               cn_cv_tol=0.05, small_seg_size=50000,
                               min_seg_size=10000, verbose=False,
                               max_segments=MAX_GRAPH_RECON_SEGMENTS,
-                              report_skips=False, deletion=True,
+                              report_skips=False, deletion=False,
                               disable_tst=False):
     """
     Extract and resegment AA graph data for each BFB candidate region, returning
@@ -1609,7 +1610,8 @@ def subsect_graph_for_region(graph_file, regions, fb_dist_cut=50000, cn_tol=1.0,
     max_segments : int or None
         Maximum graph/reconstruction segments allowed per region. None disables
         the cutoff.
-    deletion : bool
+    deletion : bool, optional
+        Disabled by default.
         If true, add deletion-edge CN back to skipped sequence segments before
         building reconstruction segments and CN/LF/RF vectors.
 
@@ -2132,7 +2134,7 @@ def subsect_graph_for_region(graph_file, regions, fb_dist_cut=50000, cn_tol=1.0,
 
 def whole_graph_as_region(graph_file, centromere_dict=None, verbose=False,
                           max_primary_segments=MAX_WHOLE_GRAPH_PRIMARY_SEGMENTS,
-                          report_skips=False, deletion=True,
+                          report_skips=False, deletion=False,
                           disable_tst=False,
                           require_native_foldback=True):
     """
@@ -2143,7 +2145,8 @@ def whole_graph_as_region(graph_file, centromere_dict=None, verbose=False,
     ----------
     graph_file : str
         Path to an AA _graph.txt file.
-    deletion : bool
+    deletion : bool, optional
+        Disabled by default.
         If true, add deletion-edge CN back to skipped sequence segments before
         deriving the whole-graph region and vectors.
 
