@@ -265,12 +265,8 @@ def main() -> int:
     )
     parser.add_argument("--no-tst", action="store_true", help="Disable TST injection")
     parser.add_argument("--whole-graph", action="store_true", help="Run whole graph mode")
-    deletion_options = parser.add_mutually_exclusive_group()
-    deletion_options.add_argument("--deletion", action="store_true",
-                                  help="Enable deletion correction (default: off).")
-    deletion_options.add_argument("--no-deletion", dest="deletion", action="store_false",
-                                  help="Disable deletion correction (the default).")
-    parser.set_defaults(deletion=False)
+    parser.add_argument("--deletion", action="store_true",
+                        help="Enable deletion correction (default: off).")
     parser.add_argument("--show-tst-report", action="store_true", help="Print TST report")
     parser.add_argument("--show-segments", action="store_true", help="Print raw sequence segments")
     parser.add_argument("--verbose", action="store_true", help="Show verbose segmentation trace")

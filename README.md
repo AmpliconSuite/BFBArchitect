@@ -95,11 +95,14 @@ Then run BFBArchitect to reconstruct potential BFB sequences for any genomic reg
 
 ### Usage
 ```
-BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--deletion] [--coverage <sequencing coverage>]
+BFBArchitect.py --bam <input.bam> --cns <input.cns> --region <chrom:start-end> --output_prefix <dir/output_prefix>
 ```
+
+Add `--cnr <input.cnr>` for normal-coverage calibration and bin-level copy-number plots.
+
 BFBArchitect supports reconstructing BFB sequences at the whole-genome level, given CoRAL results at ```CoRAL_output_directory```: 
 ```
-BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix> [--cnr <input.cnr>] [--path-constraints] [--segmentation] [--deletion] [--coverage <sequencing coverage>]
+BFBArchitect-batch --directory <CoRAL_output_directory> --bam <input.bam> --cns <input.cns> --output_prefix <dir/output_prefix>
 ```
 BFBArchitect also supports reconstructing BFB sequences directly from an [AmpliconArchitect](https://github.com/AmpliconSuite/AmpliconArchitect) (or BFBArchitect) `_graph.txt` file, with no BAM or CNS file required. Three modes are supported:
 ```
@@ -111,12 +114,6 @@ BFBArchitect.py --graph <AA_graph.txt> --region chr7:120000000-125000000 --outpu
 
 # Treat all segments as one region — single output at <output_prefix>_BFB_*
 BFBArchitect.py --graph <AA_graph.txt> --whole_graph --output_prefix <dir/output_prefix>
-
-# Enable optional deletion correction
-BFBArchitect.py --graph <AA_graph.txt> --deletion --output_prefix <dir/output_prefix>
-
-# Run the opposite of the computed BFB polarity
-BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/output_prefix>
 ```
 `--region` and `--whole_graph` are mutually exclusive.
 
@@ -139,7 +136,6 @@ BFBArchitect.py --graph <AA_graph.txt> --reverse_polarity --output_prefix <dir/o
 Deletion correction is off by default in BAM, graph, and batch modes. Default reconstruction fits segment copy numbers and foldback counts.
 
 - --deletion: Enable deletion correction. In BAM mode, deletion-support evidence is added back into affected segment copy-number estimates. In graph mode, same-chromosome deletion-edge CN is added back to sequence segments skipped by those deletion edges before constructing the BFB CN vector.
-- --no-deletion: Explicitly disable deletion correction. Existing commands using this flag remain supported.
 
 ### Optional arguments (both modes)
 - --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
@@ -149,10 +145,13 @@ Deletion correction is off by default in BAM, graph, and batch modes. Default re
 - --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
 - --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions
 - --max-graph-segments <int>: (graph mode only) maximum number of graph segments allowed per graph-mode region (default: 100; use 0 to disable)
+- --reverse_polarity: Reconstruct using the opposite of the computed BFB polarity.
 - --cnr <.cnr file>: Use bin-level CNVkit data for plots and, in BAM mode, for normal-depth calibration. If omitted in BAM mode, the plot looks for a same-stem .cnr beside the .cns and falls back to graph copy numbers.
 - --no-plot: Skip PNG output.
 - -g / --gene <gtf_file>: Gene annotation for visualization.
 - --centromere <.bed file>: Path to a BED file of centromere regions (≥3 tab-separated columns: chrom, start, end). Multiple rows per chromosome are merged to a single midpoint. Falls back to built-in hg38 defaults if omitted. Example centromere BED files are packaged with BFBArchitect under `bfbarchitect.resources`.
+
+For commands from older versions, remove `--no-deletion` and replace `--max-whole-graph-segments` with `--max-graph-segments`.
 
 ### Estimating normal coverage in BAM mode
 

@@ -1110,12 +1110,8 @@ def main():
     parser.add_argument("--segmentation", help="Consider CNV in segmentation", action='store_true')
     parser.add_argument("--path-constraints", action='store_true',
                         help="Use BAM read paths to break reconstruction ties (default: off).")
-    deletion_options = parser.add_mutually_exclusive_group()
-    deletion_options.add_argument("--deletion", action="store_true",
-                                  help="Enable deletion correction (default: off).")
-    deletion_options.add_argument("--no-deletion", dest="deletion", action="store_false",
-                                  help="Disable deletion correction (the default).")
-    parser.set_defaults(deletion=False)
+    parser.add_argument("--deletion", action="store_true",
+                        help="Enable deletion correction (default: off).")
     parser.add_argument("--coverage", help="Sequencing coverage.", type=float, default=None)
     parser.add_argument("--no_expansion", help="Keep the specified region without expansion", action='store_true')
     parser.add_argument("--min_sv_cn", type=float, default=0.75, help="Minimum copy number for SV calling.")
@@ -1131,7 +1127,7 @@ def main():
                         help="Stop Gurobi if the endpoint root LP bound per copy exceeds this value. "
                              "Multiple-candidate and read-path mode default to 25 with Gurobi. "
                              "Use 0 or a negative value to disable this cutoff.")
-    parser.add_argument("--max-graph-segments", "--max-whole-graph-segments",
+    parser.add_argument("--max-graph-segments",
                         type=int, default=100, dest='max_graph_segments',
                         help="Maximum number of graph segments allowed per graph-mode region "
                              "(default: 100). Use 0 or a negative value "

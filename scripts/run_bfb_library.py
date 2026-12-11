@@ -85,7 +85,7 @@ if __name__ == "__main__":
                         help="Run the opposite of the computed BFB polarity.")
     parser.add_argument("--solver", help="Solver to use (gurobi or cbc).", default=None)
     parser.add_argument("--verbose", action="store_true", help="Print per-step segment transforms and CN/LF/RF vectors.")
-    parser.add_argument("--max-graph-segments", "--max-whole-graph-segments",
+    parser.add_argument("--max-graph-segments",
                         type=int, default=100, dest="max_graph_segments",
                         help="Maximum number of graph segments allowed per graph-mode region "
                              "(default: 100). Use 0 or a negative value "

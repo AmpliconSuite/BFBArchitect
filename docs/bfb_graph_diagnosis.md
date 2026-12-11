@@ -58,7 +58,7 @@ python tools/diagnose_bfb_graph.py path/to/*_graph.txt --deletion --whole-graph
    - default candidate region
    - manual wider region when visually warranted
    - no-TST
-   - no-deletion control when same-chromosome DEL edges are present
+   - optional deletion correction when same-chromosome DEL edges are present
    - alternate foldback cutoff, often 100 kb
    - whole-graph mode for compact graphs
 
@@ -159,7 +159,7 @@ Vectors:
 
 Scores:
   default = ...
-  no-deletion = ...
+  with deletion correction = ...
   no-TST = ...
   wider region / alternate cutoff = ...
 

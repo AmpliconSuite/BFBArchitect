@@ -10,7 +10,7 @@ from bfbarchitect.datatypes import SV
 
 
 class DeletionOptionTests(unittest.TestCase):
-    options = (([], False), (['--deletion'], True), (['--no-deletion'], False))
+    options = (([], False), (['--deletion'], True))
 
     def test_graph_cli_forwards_default_and_explicit_options(self):
         for flags, enabled in self.options:
