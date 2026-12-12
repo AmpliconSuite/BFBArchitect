@@ -23,7 +23,7 @@ UNSUPPORTED_FOLDBACK_COPY_PENALTY = 1.0
 LOGGER = logging.getLogger('BFBArchitect')
 
 
-def _endpoint_model(cn_observed, left_observed, right_observed, direction, multiplicity, steps):
+def _endpoint_model(cn_observed, left_observed, right_observed, direction, multiplicity, steps, bound_errors=False):
     """Build the interval model and expose its endpoint choices and decoder."""
     import pulp
 
@@ -82,8 +82,14 @@ def _endpoint_model(cn_observed, left_observed, right_observed, direction, multi
     for witnesses in witnesses_by_step.values():
         model += pulp.lpSum(witnesses) >= 1
 
+    # PuLP 4's MOSEK adapter passes an infinite upper bound to MOSEK, which rejects it, so MOSEK
+    # gets finite bounds. No prediction exceeds multiplicity * (steps + 1), so the bound never
+    # binds. Other solvers keep unbounded errors: a bound can change which optimal tie they return.
+    max_predicted = multiplicity * (steps + 1)
+
     def discrepancy(observed, predicted, name):
-        error = _add_variable(model, f'error_{name}', lowBound=0)
+        bound = dict(upBound=abs(observed) + max_predicted) if bound_errors else {}
+        error = _add_variable(model, f'error_{name}', lowBound=0, **bound)
         model.addConstraint(predicted - observed <= error)
         model.addConstraint(observed - predicted <= error)
         return error
@@ -139,6 +145,17 @@ class _EndpointResult(NamedTuple):
     cutoff_hit: bool = False
 
 
+def _gurobi_variables(adapter, model):
+    """Build the Gurobi model and map PuLP variable names to Gurobi variables.
+
+    PuLP 4 returns the handles in exported_variables() order; older PuLP sets var.solverVar instead.
+    """
+    built = adapter.buildSolverModel(model)
+    if built is not None:
+        return {var.name: handle for var, handle in zip(model.exported_variables(), built[0])}
+    return {var.name: var.solverVar for var in model.variables()}
+
+
 def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file, verbose,
                   pool_solutions, cutoff, score_fn):
     import pulp
@@ -151,13 +168,13 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
                           **pool_options)
     cutoff_hit = False
     try:
-        adapter.buildSolverModel(model)
+        gurobi_vars = _gurobi_variables(adapter, model)
         native = model.solverModel
         # PuLP adapters may omit the constant part of the objective.
         offset = model.objective.constant - native.ObjCon
         if pool_solutions > 1:
-            for variable in model.variables():
-                variable.solverVar.PoolIgnore = int(variable.name not in endpoint_choices)
+            for name, gurobi_var in gurobi_vars.items():
+                gurobi_var.PoolIgnore = int(name not in endpoint_choices)
 
         def callback(problem, where):
             nonlocal cutoff_hit
@@ -171,7 +188,7 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
                 objective = problem.cbGet(GRB.Callback.MIPSOL_OBJ)
                 if objective >= GRB.INFINITY:
                     return
-                sequence = _build_bfb_string(decode(lambda var: problem.cbGetSolution(var.solverVar)))
+                sequence = _build_bfb_string(decode(lambda var: problem.cbGetSolution(gurobi_vars[var.name])))
                 try:
                     score = score_fn(sequence)
                 except Exception as exc:
@@ -192,14 +209,14 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
 
         objective = native.ObjVal + offset
         if pool_solutions == 1:
-            return _EndpointResult([decode(lambda var: var.solverVar.X)], objective, optimal)
+            return _EndpointResult([decode(lambda var: gurobi_vars[var.name].X)], objective, optimal)
         value_attr = getattr(GRB.Attr, 'PoolNX', 'Xn')
         objective_attr = getattr(GRB.Attr, 'PoolNObjVal', 'PoolObjVal')
         schedules = []
         for index in range(native.SolCount):
             native.Params.SolutionNumber = index
             if abs(native.getAttr(objective_attr) + offset - objective) <= 1e-7:
-                schedules.append(tuple(decode(lambda var: var.solverVar.getAttr(value_attr))))
+                schedules.append(tuple(decode(lambda var: gurobi_vars[var.name].getAttr(value_attr))))
         return _EndpointResult(list(dict.fromkeys(schedules)), objective, optimal)
     finally:
         adapter.close()
@@ -219,6 +236,9 @@ def _solve_once(model, decode, endpoint_choices, solver, *, seconds, deadline, t
         adapter = pulp.MOSEK(msg=bool(verbose or log_file), timeLimit=seconds, options={
             'MSK_IPAR_NUM_THREADS': threads, 'MSK_DPAR_MIO_TOL_REL_GAP': 0.0, 'MSK_DPAR_MIO_TOL_ABS_GAP': 0.0,
         })
+        if not hasattr(adapter, 'optionsDict'):
+            # PuLP 4.2's MOSEK adapter never sets optionsDict and fails reading it after the solve.
+            adapter.optionsDict = {}
         with (open(log_file, 'a') if log_file else nullcontext()) as log:
             if log:
                 adapter.setOutStream = log.write
@@ -281,7 +301,8 @@ def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver, *, th
     steps = endpoint_timesteps(cn, left, right, multiplicity)
     LOGGER.info('ILP timesteps: %d. Unsupported foldback penalty: %g per copy.',
                 steps, UNSUPPORTED_FOLDBACK_COPY_PENALTY)
-    model, decode, ranks, start, end, orientation = _endpoint_model(cn, left, right, direction, multiplicity, steps)
+    model, decode, ranks, start, end, orientation = _endpoint_model(cn, left, right, direction, multiplicity, steps,
+                                                                    bound_errors=solver == 'mosek')
     endpoint_choices = {var.name for var in start.values()} | {var.name for var in end.values()}
     deadline = None if max_time is None else time.monotonic() + max_time
 

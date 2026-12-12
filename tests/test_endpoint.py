@@ -14,9 +14,24 @@ class EndpointTests(unittest.TestCase):
                 self.assertEqual(strings, [sequence])
                 self.assertAlmostEqual(objective, 2.0)
 
+    def test_commercial_solvers_match_cbc(self):
+        # Gurobi and MOSEK go through solver-specific PuLP adapter code that changed in PuLP 4.
+        for solver in ('gurobi', 'mosek'):
+            for cn, left, right, direction, sequence in (
+                ([3, 6], [0, 1], [0, 3], 1, [1, 2, -2]),
+                ([6, 3], [3, 0], [1, 0], -2, [-2, -1, 1]),
+            ):
+                with self.subTest(solver=solver, direction=direction):
+                    strings, objective = self.solve(solver, cn, left, right, 3, direction=direction)
+                    self.assertEqual(strings, [sequence])
+                    self.assertAlmostEqual(objective, 2.0)
+
     def gurobi(self, cn, left, right, multiplicity, *, direction=1, threads=1, **kwargs):
+        return self.solve('gurobi', cn, left, right, multiplicity, direction=direction, threads=threads, **kwargs)
+
+    def solve(self, solver, cn, left, right, multiplicity, *, direction=1, threads=1, **kwargs):
         try:
-            return reconstruct_endpoint(cn, left, right, direction, multiplicity, 'gurobi',
+            return reconstruct_endpoint(cn, left, right, direction, multiplicity, solver,
                                         threads=threads, **kwargs)
         except ImportError as exc:
             self.skipTest(str(exc))
