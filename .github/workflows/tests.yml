@@ -1,0 +1,48 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, so that a new PuLP or solver release that breaks BFBArchitect is caught before users meet it.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} ${{ matrix.pulp || 'latest PuLP' }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each Python gets the newest PuLP it supports: PuLP 4 needs Python 3.12, PuLP 3.3.2 needs 3.10.
+          # ubuntu-latest (26.04) has no Python 3.9 build.
+          - python-version: "3.9"
+            os: ubuntu-24.04
+          - python-version: "3.11"
+          - python-version: "3.13"
+          # The oldest PuLP BFBArchitect supports.
+          - python-version: "3.12"
+            pulp: "PuLP[cbc]==2.8.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install BFBArchitect
+        run: python -m pip install . ${{ matrix.pulp }}
+
+      # gurobipy's bundled size-limited licence covers the test models. MOSEK needs a licence, so its tests skip.
+      # On Python 3.9 the newest gurobipy is 12, whose bundled licence expired on 2026-11-23, so the Gurobi tests skip there too.
+      - name: Show solver versions
+        run: python -m pip list | grep -i -E "^(pulp|gurobipy|mosek|cbc)" || true
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
