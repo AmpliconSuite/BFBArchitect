@@ -7,7 +7,7 @@ name = "BFBArchitect"
 dynamic = ["version"]
 description = "A tool for detecting and reconstructing breakage-fusion-bridge (BFB) cycles using long reads"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 authors = [
     {name = "Chaohui Li", email = "chl221@ucsd.edu"}
 ]
@@ -21,7 +21,6 @@ classifiers = [
     "Operating System :: POSIX",
     "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -34,7 +33,7 @@ dependencies = [
     "pandas>=2.0.3",
     "pysam>=0.23.3",
     "matplotlib>=3.7.5",
-    "PuLP[cbc]>=2.8.0",
+    "PuLP[cbc]>=2.8.0,<5",
     "CNVkit>=0.9.10",
     "gurobipy",
 ]

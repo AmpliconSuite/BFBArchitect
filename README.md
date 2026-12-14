@@ -5,7 +5,7 @@ long-read sequencing (currently support Oxford Nanopore).
 
 ## Dependencies
 
-BFBArchitect requires Python>=3.8. Runtime dependencies are installed during the conda or pip installation process and include CNVkit, pandas, PuLP, pysam, matplotlib, and gurobipy.
+BFBArchitect requires Python>=3.9. Runtime dependencies are installed during the conda or pip installation process and include CNVkit, pandas, PuLP, pysam, matplotlib, and gurobipy.
 
 ## Installation
 BFBArchitect can be installed and run on most modern Unix-like operating systems (e.g. Ubuntu 18.04+, CentOS 7+, macOS).
