@@ -12,13 +12,15 @@ on:
 jobs:
   test:
     name: Python ${{ matrix.python-version }} ${{ matrix.pulp || 'latest PuLP' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           # Each Python gets the newest PuLP it supports: PuLP 4 needs Python 3.12, PuLP 3.3.2 needs 3.10.
+          # ubuntu-latest (26.04) has no Python 3.9 build.
           - python-version: "3.9"
+            os: ubuntu-24.04
           - python-version: "3.11"
           - python-version: "3.13"
           # The oldest PuLP BFBArchitect supports.
