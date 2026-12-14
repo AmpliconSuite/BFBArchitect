@@ -40,6 +40,7 @@ jobs:
         run: python -m pip install . ${{ matrix.pulp }}
 
       # gurobipy's bundled size-limited licence covers the test models. MOSEK needs a licence, so its tests skip.
+      # On Python 3.9 the newest gurobipy is 12, whose bundled licence expired on 2026-11-23, so the Gurobi tests skip there too.
       - name: Show solver versions
         run: python -m pip list | grep -i -E "^(pulp|gurobipy|mosek|cbc)" || true
 
