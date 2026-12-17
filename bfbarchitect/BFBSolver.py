@@ -65,35 +65,22 @@ def _cbc_has_solution(model, result):
 
 def _cbc_is_optimal(model, result):
     if hasattr(result, 'has_solution'):
-        return result.has_solution and result.status.name == 'Optimal'
+        if not result.has_solution:
+            return False
+        if result.status.name != 'GapLimit' or getattr(result, 'best_bound', None) is None:
+            return result.status.name == 'Optimal'
+        # Both gaps are set to 0, so CBC also stops "within gap tolerance" when rounding puts its bound just past a
+        # proved optimum. Check that the gap is closed. CBC logs the bound to three decimals, without the constant
+        # part of the objective, because PuLP's MPS files do not carry it.
+        return abs(model.objective.value() - model.objective.constant - result.best_bound) <= 1e-3
     # Old PuLP can report status=Optimal for a time-limited integer incumbent.
     return result == 1 and model.sol_status == 1
 
 
-def _canonical_cbc_solution(model, objective, objective_value, order, decode, deadline, max_threads):
-    """Fix each proved-optimal prefix within the original CBC time budget."""
-    from pulp import PulpSolverError
-
-    incumbent = decode()
-    model += objective <= objective_value + 1e-7, 'canonical_primary_objective'
-    for t, rank_objective in order:
-        remaining = None if deadline is None else deadline - _time.monotonic()
-        if remaining is not None and remaining <= 0:
-            LOGGER.warning('CBC time budget exhausted before deterministic tie-break completed; returning the last feasible solution.')
-            break
-        model.setObjective(rank_objective)
-        try:
-            result = _solve_cbc(model, remaining, max_threads, deadline)
-        except PulpSolverError:
-            LOGGER.warning('CBC deterministic tie-break failed; returning the last feasible solution.')
-            break
-        if not _cbc_is_optimal(model, result):
-            LOGGER.warning('CBC deterministic tie-break did not finish; returning the last feasible solution.')
-            break
-        incumbent = decode()
-        rank = round(rank_objective.value())
-        model += rank_objective == rank, f'canonical_prefix_{t}'
-    return incumbent
+def _cbc_is_infeasible(result):
+    """Whether CBC proved that no solution exists, for PuLP 4 statistics or an older PuLP status code."""
+    status = getattr(result, 'status', result)
+    return getattr(status, 'name', None) == 'Infeasible' or status == -1
 
 
 def _reconstruct_endpoint(*args, **kwargs):

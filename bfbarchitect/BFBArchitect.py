@@ -14,7 +14,7 @@ if __package__:
     from bfbarchitect.SVCaller import call_SVs
     from bfbarchitect.BFBSolver import check_BFB_string, print_BFB_string
     from bfbarchitect.datatypes import CHR_CENTRO, build_centromere_dict
-    from bfbarchitect.endpoint import endpoint_timesteps, reconstruct_endpoint
+    from bfbarchitect.endpoint import DEFAULT_MAX_TIME, endpoint_timesteps, reconstruct_endpoint
     from bfbarchitect.utils import create_logger, get_normal_coverage, get_coverage_and_rc, get_chrom_length
 else:  # run directly as a script from a source checkout
     from read_paths import ReadPath, normalize_read_paths, read_paths_from_bam, read_path_metrics
@@ -22,11 +22,12 @@ else:  # run directly as a script from a source checkout
     from SVCaller import call_SVs
     from BFBSolver import check_BFB_string, print_BFB_string
     from datatypes import CHR_CENTRO, build_centromere_dict
-    from endpoint import endpoint_timesteps, reconstruct_endpoint
+    from endpoint import DEFAULT_MAX_TIME, endpoint_timesteps, reconstruct_endpoint
     from utils import create_logger, get_normal_coverage, get_coverage_and_rc, get_chrom_length
 
 BFB_OUTPUT_HEADER = f"#BFBArchitect {__version__}\n"
 _DEFAULT_LP_BOUND = object()
+_SEARCH_LP_BOUND = 25  # what _DEFAULT_LP_BOUND means with --multiple or read paths
 _GUROBI_MISSING_IMPORT = "gurobipy is not installed"
 _GUROBI_UNAVAILABLE_ERROR_CODES = {
     10009,  # NO_LICENSE
@@ -550,8 +551,11 @@ def _resolve_solver(solver, logger, warn=True):
 
 def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
                    threads=8, log_file=None, verbose=False, score_fn=None,
-                   min_lp_bound=_DEFAULT_LP_BOUND, auto_solver=False, warn=True, read_paths=None, *, multiplicity=1):
+                   min_lp_bound=_DEFAULT_LP_BOUND, auto_solver=False, warn=True, read_paths=None, *, multiplicity=1,
+                   max_time=DEFAULT_MAX_TIME):
     logger = logging.getLogger('BFBArchitect')
+    deadline = None if max_time is None else time.monotonic() + max_time
+    seconds = max_time
 
     def _run(cur_solver):
         if multiple and cur_solver != 'gurobi' and warn:
@@ -561,13 +565,13 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
             )
         cutoff = min_lp_bound
         if cutoff is _DEFAULT_LP_BOUND:
-            cutoff = 25 if multiple or read_paths else None
+            cutoff = _SEARCH_LP_BOUND if multiple or read_paths else None
         native_log = str(Path(log_file).with_suffix('.gurobi.log')) if log_file and cur_solver == 'gurobi' else None
         return reconstruct_endpoint(
             cn, lf, rf, start_segment, multiplicity, cur_solver,
             threads=threads, log_file=native_log, verbose=verbose, read_paths=read_paths,
             pool_solutions=50 if multiple and cur_solver == 'gurobi' else 1,
-            min_lp_bound=cutoff, score_fn=score_fn,
+            min_lp_bound=cutoff, score_fn=score_fn, max_time=seconds,
         )
 
     current_solver = solver
@@ -583,6 +587,11 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
                 fallback_solver = 'cbc'
             else:
                 raise
+            if deadline is not None:
+                # The next solver gets only the time that is left.
+                seconds = deadline - time.monotonic()
+                if seconds <= 0:
+                    raise
 
             if warn:
                 logger.warning(
@@ -702,12 +711,14 @@ def _choose_multiplicity(cn, lf, rf):
 
 def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multiple=False,
                     verbose=False, log_file=None, silent=False, threads=8, track_solve=False,
-                    min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, read_paths=None):
+                    min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, read_paths=None,
+                    max_time=DEFAULT_MAX_TIME):
     """
     Reconstruct BFB sequences from pre-segmented copy-number and foldback data.
 
     Optional ReadPath evidence refers to final segment IDs and breaks primary
     CN/foldback objective ties. Read support does not alter the returned scores.
+    max_time limits the ILP, in seconds. A reconstruction that reaches it may differ between runs.
     """
     logger = logging.getLogger('BFBArchitect')
     old_level = logger.level
@@ -754,7 +765,8 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
             solver=solver, multiple=multiple, threads=threads,
             log_file=log_file, verbose=_verbose, score_fn=_score_fn,
             min_lp_bound=min_lp_bound, auto_solver=auto_solver,
-            warn=not silent, read_paths=solve_paths, multiplicity=multiplicity)
+            warn=not silent, read_paths=solve_paths, multiplicity=multiplicity,
+            max_time=max_time)
         logger.info(f'ILP objective value: {obj_val}')
         if reverse_polarity:
             BFB_strings = [
@@ -770,7 +782,7 @@ def reconstruct_bfb(new_segments, cn, lf, rf, centromere_pos, solver=None, multi
         if silent:
             logger.setLevel(old_level)
 
-def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=False, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None):
+def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation=False, deletion=False, coverage=None, multiple=False, no_expansion=False, min_sv_cn=0.75, min_mapq=20, solver=None, centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND, reverse_polarity=False, *, use_read_paths=False, cnr_fn=None, max_time=DEFAULT_MAX_TIME):
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
     log_file = f'{output_prefix}.log'
@@ -865,6 +877,8 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
             continue
         counts[boundaries.index(breakpoint)] += round(2*count/normal_cov)
     read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq) if use_read_paths else []
+    if use_read_paths and min_lp_bound is _DEFAULT_LP_BOUND:
+        min_lp_bound = _SEARCH_LP_BOUND  # read-path mode has this limit even when no usable reads are found
     solve_paths = _read_paths_for_solver(read_paths, len(segments), reverse_polarity)
     cn0, lf0, rf0 = cn[:], lf[:], rf[:]
     solve_cn, solve_lf, solve_rf = cn[:], lf[:], rf[:]
@@ -889,7 +903,8 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
         solve_cn, solve_lf, solve_rf, start_segment,
         solver=solver, multiple=multiple, threads=threads,
         log_file=log_file, verbose=verbose, min_lp_bound=min_lp_bound,
-        auto_solver=auto_solver, read_paths=solve_paths, multiplicity=multiplicity)
+        auto_solver=auto_solver, read_paths=solve_paths, multiplicity=multiplicity,
+        max_time=max_time)
     logger.info(f'ILP objective value: {obj_val}')
     if reverse_polarity:
         BFB_strings = [
@@ -923,9 +938,11 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
                                track_solve=False, min_lp_bound=_DEFAULT_LP_BOUND,
                                max_graph_segments=100,
                                max_whole_graph_segments=None,
-                               deletion=False, reverse_polarity=False):
+                               deletion=False, reverse_polarity=False, max_time=DEFAULT_MAX_TIME):
     """
     Reconstruct BFB sequences from an AA-format _graph.txt file.
+
+    max_time limits the ILP of each region, in seconds.
     """
     if __package__:
         from bfbarchitect.graph_input import (find_bfb_candidate_regions,
@@ -957,7 +974,7 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
                 centromere_dict.get(primary_chrom, 0),
                 solver=solver, multiple=multiple, verbose=verbose, log_file=log_file, silent=silent,
                 threads=threads, track_solve=track_solve, min_lp_bound=min_lp_bound,
-                reverse_polarity=reverse_polarity)
+                reverse_polarity=reverse_polarity, max_time=max_time)
             results.append({
                 'region': region,
                 'new_segments': new_segments,
@@ -999,7 +1016,7 @@ def reconstruct_bfb_from_graph(graph_fn, centromere_dict=None, solver=None,
                 centromere_dict.get(chrom, 0),
                 solver=solver, multiple=multiple, verbose=verbose, log_file=log_file, silent=silent,
                 threads=threads, track_solve=track_solve, min_lp_bound=min_lp_bound,
-                reverse_polarity=reverse_polarity)
+                reverse_polarity=reverse_polarity, max_time=max_time)
             results.append({
                 'region': cur_region,
                 'new_segments': new_segments,
@@ -1048,7 +1065,8 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
                        whole_graph=False, region=None, gene=None,
                        centromere_dict=None, verbose=False, threads=8, min_lp_bound=_DEFAULT_LP_BOUND,
                        max_graph_segments=100, max_whole_graph_segments=None,
-                       deletion=False, reverse_polarity=False, *, cnr_file=None, plot=True):
+                       deletion=False, reverse_polarity=False, *, cnr_file=None, plot=True,
+                       max_time=DEFAULT_MAX_TIME):
     """CLI entry point to reconstruct BFB sequences from an AA-format _graph.txt file."""
     if centromere_dict is None:
         centromere_dict = CHR_CENTRO
@@ -1068,7 +1086,7 @@ def run_bfb_from_graph(graph_fn, output_prefix, multiple=False, solver=None,
         verbose=verbose, log_file=log_file, threads=threads, min_lp_bound=min_lp_bound,
         max_graph_segments=max_graph_segments,
         deletion=deletion,
-        reverse_polarity=reverse_polarity
+        reverse_polarity=reverse_polarity, max_time=max_time,
     )
     if not results:
         return
@@ -1094,6 +1112,27 @@ def _parse_region_string(region_str):
     chrom, rest = region_str.split(':')
     start_str, end_str = rest.split('-')
     return (chrom, _parse_pos(start_str), _parse_pos(end_str))
+
+
+def _add_limit_options(parser):
+    """Add the fit and time limits, shared with the batch entry point."""
+    parser.add_argument("--min-lp-bound", type=float, default=_DEFAULT_LP_BOUND, dest='min_lp_bound',
+                        help="Report no BFB sequence if the best possible fit (ILP objective) per copy exceeds "
+                             "this value, with any solver. Multiple-candidate and read-path mode default to 25. "
+                             "Use 0 or a negative value to disable this limit.")
+    parser.add_argument("--max-time", type=float, default=DEFAULT_MAX_TIME, dest='max_time',
+                        help=f"Time limit in seconds for each region's ILP (default: {DEFAULT_MAX_TIME}). A solve that "
+                             "reaches it logs a warning and may differ between runs. "
+                             "Use 0 or a negative value for no limit.")
+
+
+def _normalize_limit_options(args):
+    """Turn 0 and negative limits into None, which disables them."""
+    if args.min_lp_bound is not _DEFAULT_LP_BOUND and args.min_lp_bound <= 0:
+        args.min_lp_bound = None
+    if args.max_time <= 0:
+        args.max_time = None
+
 
 def main():
     parser = argparse.ArgumentParser(description="BFBArchitect for detecting and reconstructing BFB sequences in an amplicon region.")
@@ -1123,18 +1162,14 @@ def main():
     parser.add_argument("-t", "--threads", type=int, default=8, help="Number of threads for the ILP solver (default: 8).")
     parser.add_argument("--centromere", help="Path to a BED file of centromere regions.", default=None)
     parser.add_argument("--verbose", help="Print all log messages to stdout in addition to the log file.", action='store_true')
-    parser.add_argument("--min-lp-bound", type=float, default=_DEFAULT_LP_BOUND, dest='min_lp_bound',
-                        help="Stop Gurobi if the endpoint root LP bound per copy exceeds this value. "
-                             "Multiple-candidate and read-path mode default to 25 with Gurobi. "
-                             "Use 0 or a negative value to disable this cutoff.")
+    _add_limit_options(parser)
     parser.add_argument("--max-graph-segments",
                         type=int, default=100, dest='max_graph_segments',
                         help="Maximum number of graph segments allowed per graph-mode region "
                              "(default: 100). Use 0 or a negative value "
                              "to disable this cutoff.")
     args = parser.parse_args()
-    if args.min_lp_bound is not _DEFAULT_LP_BOUND and args.min_lp_bound <= 0:
-        args.min_lp_bound = None
+    _normalize_limit_options(args)
     if args.max_graph_segments is not None and args.max_graph_segments <= 0:
         args.max_graph_segments = None
     try:
@@ -1155,7 +1190,7 @@ def main():
                            max_graph_segments=args.max_graph_segments,
                            deletion=args.deletion,
                            reverse_polarity=args.reverse_polarity,
-                           cnr_file=cnr_file, plot=not args.no_plot)
+                           cnr_file=cnr_file, plot=not args.no_plot, max_time=args.max_time)
     elif args.bam and args.cns and args.region:
         reconstruct_bfb_from_bam(
             args.bam, args.cns, args.region, args.output_prefix,
@@ -1164,6 +1199,7 @@ def main():
             min_mapq=args.min_mapq, solver=args.solver, centromere_dict=centromere_dict,
             verbose=args.verbose, threads=args.threads, min_lp_bound=args.min_lp_bound,
             reverse_polarity=args.reverse_polarity, use_read_paths=args.path_constraints, cnr_fn=args.cnr,
+            max_time=args.max_time,
         )
         if not args.no_plot:
             _plot_reconstruction(args.output_prefix, cnr_file=cnr_file, gene=args.gene,

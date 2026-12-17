@@ -12,14 +12,15 @@ import bfbarchitect.endpoint as endpoint
 import bfbarchitect.BFBArchitect as bfb
 import bfbarchitect.batch_run as batch
 from bfbarchitect.BFBArchitect import compute_bfb_scores
+from enumerate_bfb import fit
 
 
 class CbcTieBreakTests(unittest.TestCase):
     cn, lf, rf = [2, 3], [0, 0], [0, 1]
 
     def test_default_canonicalizes_tied_solutions(self):
-        with patch.object(endpoint, '_canonical_cbc_solution',
-                          wraps=endpoint._canonical_cbc_solution) as canonical:
+        with patch.object(endpoint, '_canonical_solution',
+                          wraps=endpoint._canonical_solution) as canonical:
             sequence, objective = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
         canonical.assert_called_once()
@@ -96,9 +97,10 @@ class CbcTieBreakTests(unittest.TestCase):
                 return result
 
             with self.subTest(start=start), patch.object(pulp.LpProblem, 'solve', new=record_primary):
-                _, objective = solver.reconstruct_BFB_cbc(
+                sequence, objective = solver.reconstruct_BFB_cbc(
                     self.cn, self.lf, self.rf, start, max_time=30, max_threads=1)
                 self.assertAlmostEqual(objective, primary[0])
+                self.assertAlmostEqual(fit(sequence, self.cn, self.lf, self.rf), objective)
                 self.assertAlmostEqual(objective, 3.0 if start == 1 else 2.0)
 
     def test_interrupted_tiebreak_keeps_the_original_feasible_sequence(self):
@@ -108,7 +110,8 @@ class CbcTieBreakTests(unittest.TestCase):
 
         def record_primary(*args, **kwargs):
             result = original_decode(*args, **kwargs)
-            snapshots.append(solver._build_bfb_string(result.candidates[0]))
+            if not snapshots:
+                snapshots.append(solver._build_bfb_string(result.candidates[0]))
             return result
 
         def interrupted(model, command):
@@ -134,7 +137,7 @@ class CbcTieBreakTests(unittest.TestCase):
                                          status=types.SimpleNamespace(name='TimeLimit'))
 
         with patch.object(pulp.LpProblem, 'solve', new=time_limited), \
-                patch.object(endpoint, '_canonical_cbc_solution') as canonical, \
+                patch.object(endpoint, '_canonical_solution') as canonical, \
                 self.assertLogs('BFBArchitect', level='WARNING'):
             sequence, _ = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
@@ -165,6 +168,25 @@ class CbcTieBreakTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'feasible integer BFB solution'):
                 solver.reconstruct_BFB_cbc(self.cn, self.lf, self.rf, 1)
 
+    def test_closed_gap_counts_as_proven_optimal(self):
+        # The fit is 25, 1 of it constant. CBC's bound leaves the constant out.
+        model = types.SimpleNamespace(objective=types.SimpleNamespace(value=lambda: 25.0, constant=1.0))
+        for status, bound, proven in (('Optimal', None, True), ('GapLimit', 24.0, True), ('GapLimit', 23.0, False),
+                                      ('GapLimit', None, False), ('TimeLimit', 24.0, False)):
+            result = types.SimpleNamespace(has_solution=True, status=types.SimpleNamespace(name=status), best_bound=bound)
+            with self.subTest(status=status, bound=bound):
+                self.assertIs(solver._cbc_is_optimal(model, result), proven)
+
+    def test_tiebreak_runs_when_cbc_stops_within_the_gap_tolerance(self):
+        # CBC Devel 2026-03-23 reports "within gap tolerance" here although the gap is closed.
+        for problem, expected, best in (
+                (([4, 3, 2], [0, 1, 0], [0, 0, 2], -3, 1), [-3, -2, -1, 1, 2, 3, -3, -2, -1, 1], 7.0),
+                (([9, 11], [0, 0], [2, 0], 1, 3), [1, 2, -2, -1, 1, -1], 25.0)):
+            with self.subTest(problem=problem):
+                strings, objective = endpoint.reconstruct_endpoint(*problem, 'cbc', threads=1)
+                self.assertEqual(strings, [expected])
+                self.assertAlmostEqual(objective, best)
+
     def test_legacy_time_limit_is_not_treated_as_proven_optimal(self):
         model = types.SimpleNamespace(sol_status=2)
         self.assertTrue(solver._cbc_has_solution(model, 1))
@@ -191,7 +213,8 @@ class CbcProcessFailureTests(unittest.TestCase):
 
         def record_primary(*args, **kwargs):
             result = original_primary_solve(*args, **kwargs)
-            self.primary = result.candidates[0]
+            if not self.primary:
+                self.primary = result.candidates[0]
             return result
 
         with patch.object(pulp.LpProblem, 'solve', new=solve), \

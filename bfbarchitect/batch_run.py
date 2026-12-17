@@ -7,10 +7,14 @@ import os
 
 if __package__:
     from bfbarchitect.datatypes import SV, chrom_sort_key, build_centromere_dict
-    from bfbarchitect.BFBArchitect import reconstruct_bfb_from_bam, _resolve_cnr_file, _plot_reconstruction
+    from bfbarchitect.BFBArchitect import (
+        reconstruct_bfb_from_bam, _add_limit_options, _normalize_limit_options, _plot_reconstruction, _resolve_cnr_file,
+    )
 else:  # run directly as a script from a source checkout
     from datatypes import SV, chrom_sort_key, build_centromere_dict
-    from BFBArchitect import reconstruct_bfb_from_bam, _resolve_cnr_file, _plot_reconstruction
+    from BFBArchitect import (
+        reconstruct_bfb_from_bam, _add_limit_options, _normalize_limit_options, _plot_reconstruction, _resolve_cnr_file,
+    )
 
 def parse_SV(sv_str):
     bkp1, bkp2 = sv_str.split("->")
@@ -101,12 +105,14 @@ def build_parser():
                         default=None)
     parser.add_argument("-t", "--threads", type=int, default=8,
                         help="Number of threads for the ILP solver (default: 8).")
+    _add_limit_options(parser)
     return parser
 
 
 def main():
     parser = build_parser()
     args = parser.parse_args()
+    _normalize_limit_options(args)
     try:
         cnr_file = _resolve_cnr_file(args.cns, args.cnr)
     except FileNotFoundError as exc:
@@ -142,6 +148,8 @@ def main():
             threads=args.threads,
             use_read_paths=args.path_constraints,
             cnr_fn=args.cnr,
+            min_lp_bound=args.min_lp_bound,
+            max_time=args.max_time,
         )
         if not args.no_plot:
             _plot_reconstruction(output_prefix, cnr_file=cnr_file, gene=args.gene,

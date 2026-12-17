@@ -237,6 +237,26 @@ class SolverReadPathTests(unittest.TestCase):
                 self.assertEqual(sequence, solver._build_bfb_string(primary[0].candidates[0]))
                 self.assertEqual(value, 3)
 
+    def test_less_read_support_called_optimal_does_not_replace_a_better_sequence(self):
+        original = endpoint._solve_once
+        better, worse = ([(1,2,0,1),(b,2,1,2),(b,2,0,3)] for b in (2,1))
+        for paths, first, second in (([ReadPath((2,-2,2),5)], better, worse), ([ReadPath((-2,-1,1),5)], worse, better)):
+            calls = []
+
+            def solve_once(*args, **kwargs):
+                calls.append(1)
+                if len(calls) > 2:
+                    return original(*args, **kwargs)
+                return endpoint._EndpointResult([first if len(calls) == 1 else second], 3.0 if len(calls) == 1 else 0.0, True)
+
+            with self.subTest(paths=paths), patch.object(endpoint, '_solve_once', side_effect=solve_once), \
+                    self.assertLogs('BFBArchitect', level='WARNING') as logs:
+                sequence, value = self.solve(paths)
+                self.assertEqual(sequence, solver._build_bfb_string(first))
+                self.assertEqual(value, 3)
+                self.assertEqual(len(calls), 2)
+                self.assertIn('may differ between runs', logs.output[-1])
+
     def test_unproven_primary_skips_read_support(self):
         original = endpoint._solve_cbc
         def interrupted(model,*args):
