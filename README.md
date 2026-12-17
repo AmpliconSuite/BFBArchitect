@@ -75,11 +75,13 @@ Automatic selection uses Gurobi, then MOSEK, then the open-source CBC solver (sl
 
 All reconstruction modes choose the start and end segments at each ILP timestep. By default, BFBArchitect returns one BFB sequence per region. BFBArchitect uses the smallest positive integer multiplicity that gives at most 12 ILP timesteps. The objective sums absolute CN and foldback count errors and adds one point per unsupported foldback copy. The downstream BFB score is computed after reconstruction.
 
-### CBC reproducibility
+### Reproducibility
 
-CBC automatically selects a canonical sequence when several solutions tie on the primary ILP objective. It preserves that objective within numerical tolerance, then lexicographically minimizes each consecutive block's `(start segment, end segment, direction)` in time order. This makes the returned string and downstream score reproducible across CBC builds when all stages finish. Canonical selection does not minimize the downstream score.
+Several BFB sequences often fit the data equally well. BFBArchitect then always returns the same one, whatever the solver, thread count or seed. After finding the best fit, it keeps that fit and minimizes each ILP timestep's `(start segment, end segment)` in order, so the first timestep where two tied sequences differ decides. This never worsens the fit, does not look at the downstream BFB score, and does not mean the chosen sequence is more likely.
 
-The additional solves can take substantially longer and share the existing CBC time budget (900 seconds by default). If proof of optimality or the tie-break cannot finish, a warning is logged and the last feasible solution is returned without a reproducibility guarantee. If the CBC process aborts, the solve is retried with another random seed, up to three attempts. No additional CLI or Python argument is required.
+The extra solves share the time limit of the reconstruction (`--max-time`, 900 seconds by default). If a solve reaches the limit, a warning is logged and the best sequence found so far is returned; it may differ between runs. `--multiple` with Gurobi returns the tied sequences themselves, up to 50, and does not apply this rule.
+
+If the CBC process aborts, the solve is retried with another random seed, up to three attempts.
 
 
 ## Running
@@ -140,7 +142,8 @@ Deletion correction is off by default in BAM, graph, and batch modes. Default re
 ### Optional arguments (both modes)
 - --multiple: Reconstruct multiple optimal BFB candidate sequences. This requires Gurobi solution pools; with MOSEK or CBC, BFBArchitect warns and continues with single-solution reconstruction.
 - --solver gurobi|mosek|cbc: ILP solver to use (default: autodetect)
-- --min-lp-bound <float>: Stop Gurobi if the endpoint model’s root LP bound per BFB subsequence exceeds this threshold. Gurobi multiple-candidate and read-path searches default to a threshold of 25. Use 0 or a negative value to disable the cutoff.
+- --min-lp-bound <float>: Report no BFB sequence if the best possible fit (ILP objective) per BFB subsequence exceeds this value. Applies to every solver. Multiple-candidate and read-path searches default to 25. Use 0 or a negative value to disable the limit.
+- --max-time <seconds>: Time limit for each region's ILP, including its tie-breaking solves (default: 900). Use 0 or a negative value for no limit.
 - -t / --threads <int>: Number of threads for the ILP solver (default: 8)
 - --region <string>: (graph mode) process a specific region only, bypassing auto-detection (e.g. chr7:120000000-125000000). Mutually exclusive with --whole_graph.
 - --whole_graph: (graph mode only) treat all segments as a single region instead of auto-detecting BFB regions

@@ -18,8 +18,8 @@ class CbcTieBreakTests(unittest.TestCase):
     cn, lf, rf = [2, 3], [0, 0], [0, 1]
 
     def test_default_canonicalizes_tied_solutions(self):
-        with patch.object(endpoint, '_canonical_cbc_solution',
-                          wraps=endpoint._canonical_cbc_solution) as canonical:
+        with patch.object(endpoint, '_canonical_solution',
+                          wraps=endpoint._canonical_solution) as canonical:
             sequence, objective = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
         canonical.assert_called_once()
@@ -108,7 +108,8 @@ class CbcTieBreakTests(unittest.TestCase):
 
         def record_primary(*args, **kwargs):
             result = original_decode(*args, **kwargs)
-            snapshots.append(solver._build_bfb_string(result.candidates[0]))
+            if not snapshots:
+                snapshots.append(solver._build_bfb_string(result.candidates[0]))
             return result
 
         def interrupted(model, command):
@@ -134,7 +135,7 @@ class CbcTieBreakTests(unittest.TestCase):
                                          status=types.SimpleNamespace(name='TimeLimit'))
 
         with patch.object(pulp.LpProblem, 'solve', new=time_limited), \
-                patch.object(endpoint, '_canonical_cbc_solution') as canonical, \
+                patch.object(endpoint, '_canonical_solution') as canonical, \
                 self.assertLogs('BFBArchitect', level='WARNING'):
             sequence, _ = solver.reconstruct_BFB_cbc(
                 self.cn, self.lf, self.rf, 1, max_time=30, max_threads=1)
@@ -191,7 +192,8 @@ class CbcProcessFailureTests(unittest.TestCase):
 
         def record_primary(*args, **kwargs):
             result = original_primary_solve(*args, **kwargs)
-            self.primary = result.candidates[0]
+            if not self.primary:
+                self.primary = result.candidates[0]
             return result
 
         with patch.object(pulp.LpProblem, 'solve', new=solve), \

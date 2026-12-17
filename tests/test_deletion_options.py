@@ -21,6 +21,15 @@ class DeletionOptionTests(unittest.TestCase):
                 bfb.main()
                 self.assertIs(run.call_args.kwargs['deletion'], enabled)
 
+    def test_graph_cli_forwards_the_time_limit(self):
+        for flags, expected in (([], 900), (['--max-time', '7200'], 7200), (['--max-time', '0'], None)):
+            with self.subTest(flags=flags), \
+                    patch('sys.argv', ['BFBArchitect.py', '--graph', 'unused_graph.txt',
+                                       '--output_prefix', 'unused', '--no-plot', *flags]), \
+                    patch.object(bfb, 'run_bfb_from_graph') as run:
+                bfb.main()
+                self.assertEqual(run.call_args.kwargs['max_time'], expected)
+
     def test_batch_forwards_default_and_explicit_options(self):
         foldback = SV('chr1', 1000, '-', 'chr1', 1010, '-')
         for flags, enabled in self.options:

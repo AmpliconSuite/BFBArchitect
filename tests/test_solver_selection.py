@@ -166,7 +166,16 @@ class SolverSelectionTests(unittest.TestCase):
                                                multiplicity=3), ([[1]], 0.0))
         endpoint.assert_called_once_with(
             [5], [0], [2], 1, 3, "cbc", threads=8, log_file=None, verbose=False,
-            read_paths=None, pool_solutions=1, min_lp_bound=None, score_fn=None)
+            read_paths=None, pool_solutions=1, min_lp_bound=None, score_fn=None, max_time=900)
+
+    def test_time_limit_reaches_every_solver(self):
+        for backend in ("gurobi", "mosek", "cbc"):
+            for max_time in (7200, None):
+                with self.subTest(solver=backend, max_time=max_time), \
+                        patch.object(bfb, "reconstruct_endpoint", return_value=([[1]], 0.0)) as endpoint:
+                    bfb.reconstruct_bfb([("chr1", 1, 100, 3)], [2], [0], [0], 0, solver=backend,
+                                        silent=True, max_time=max_time)
+                    self.assertEqual(endpoint.call_args.kwargs["max_time"], max_time)
 
     def test_explicit_gurobi_cutoff_uses_endpoint_with_full_counts(self):
         with patch.object(bfb, "reconstruct_endpoint", return_value=([], None)) as endpoint:

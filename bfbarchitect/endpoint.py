@@ -1,5 +1,6 @@
 """BFB reconstruction using interval endpoints across all solvers."""
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -10,19 +11,20 @@ from typing import NamedTuple, Optional
 
 if __package__:
     from bfbarchitect.BFBSolver import (
-        _add_variable, _build_bfb_string, _canonical_cbc_solution,
-        _cbc_has_solution, _cbc_is_optimal, _solve_cbc,
+        _add_variable, _build_bfb_string, _cbc_has_solution,
+        _cbc_is_infeasible, _cbc_is_optimal, _solve_cbc,
     )
     from bfbarchitect.read_paths import add_read_path_model, normalize_read_paths, path_is_satisfied, read_path_metrics
 else:
     from BFBSolver import (
-        _add_variable, _build_bfb_string, _canonical_cbc_solution,
-        _cbc_has_solution, _cbc_is_optimal, _solve_cbc,
+        _add_variable, _build_bfb_string, _cbc_has_solution,
+        _cbc_is_infeasible, _cbc_is_optimal, _solve_cbc,
     )
     from read_paths import add_read_path_model, normalize_read_paths, path_is_satisfied, read_path_metrics
 
 
 UNSUPPORTED_FOLDBACK_COPY_PENALTY = 1.0
+DEFAULT_MAX_TIME = 900  # seconds for one reconstruction, all of its solves included
 LOGGER = logging.getLogger('BFBArchitect')
 
 
@@ -139,7 +141,7 @@ class _EndpointResult(NamedTuple):
     candidates: list
     objective: Optional[float]
     optimal: bool
-    cutoff_hit: bool = False
+    infeasible: bool = False  # proved, not merely unsolved in the time allowed
 
 
 @contextmanager
@@ -160,13 +162,12 @@ def _mps_file(model):
 
 
 def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file, verbose,
-                  pool_solutions, cutoff, score_fn):
+                  pool_solutions, score_fn):
     import gurobipy
     from gurobipy import GRB
 
     env = gurobipy.Env(empty=True)
     native = None
-    cutoff_hit = False
     try:
         env.setParam('OutputFlag', int(bool(verbose or log_file)))
         env.setParam('LogToConsole', int(verbose))
@@ -190,38 +191,27 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
                 gurobi_var.PoolIgnore = int(name not in endpoint_choices)
 
         def callback(problem, where):
-            nonlocal cutoff_hit
-            # Gurobi can finish at the root without emitting a MIPNODE callback.
-            if cutoff is not None and where == GRB.Callback.MIP:
-                if (problem.cbGet(GRB.Callback.MIP_NODCNT) == 0
-                        and cutoff + 1e-7 < problem.cbGet(GRB.Callback.MIP_OBJBND) + offset < GRB.INFINITY):
-                    cutoff_hit = True
-                    problem.terminate()
-            elif score_fn is not None and where == GRB.Callback.MIPSOL:
-                objective = problem.cbGet(GRB.Callback.MIPSOL_OBJ)
-                if objective >= GRB.INFINITY:
-                    return
-                sequence = _build_bfb_string(decode(lambda var: problem.cbGetSolution(gurobi_vars[var.name])))
-                try:
-                    score = score_fn(sequence)
-                except Exception as exc:
-                    LOGGER.warning('Could not score the Gurobi incumbent: %s', exc)
-                else:
-                    LOGGER.info('  [incumbent] obj=%.4f score=%.4f', objective + offset, score)
+            if where != GRB.Callback.MIPSOL:
+                return
+            objective = problem.cbGet(GRB.Callback.MIPSOL_OBJ)
+            if objective >= GRB.INFINITY:
+                return
+            sequence = _build_bfb_string(decode(lambda var: problem.cbGetSolution(gurobi_vars[var.name])))
+            try:
+                score = score_fn(sequence)
+            except Exception as exc:
+                LOGGER.warning('Could not score the Gurobi incumbent: %s', exc)
+            else:
+                LOGGER.info('  [incumbent] obj=%.4f score=%.4f', objective + offset, score)
 
-        if cutoff is not None or score_fn is not None:
+        if score_fn is not None:
             native.optimize(callback)
         else:
             native.optimize()
         optimal = native.Status == GRB.OPTIMAL
-        # A model solved entirely in presolve may not report a root bound.
-        if cutoff is not None and optimal and native.NodeCount == 0 and native.ObjBound + offset > cutoff + 1e-7:
-            cutoff_hit = True
-        if cutoff_hit:
-            LOGGER.info('Gurobi endpoint root LP bound exceeded the configured cutoff.')
-            return _EndpointResult([], None, False, cutoff_hit=True)
         if not native.SolCount:
-            return _EndpointResult([], None, False)
+            # The objective cannot be negative, so INF_OR_UNBD also means infeasible.
+            return _EndpointResult([], None, False, native.Status in (GRB.INFEASIBLE, GRB.INF_OR_UNBD))
 
         objective = native.ObjVal + offset
         if pool_solutions == 1:
@@ -241,7 +231,7 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
 
 
 def _solve_mosek(model, *, threads, seconds, log_file, verbose):
-    """Solve with MOSEK and store the solution in the PuLP variables. Returns (has_solution, optimal)."""
+    """Solve with MOSEK and store the solution in the PuLP variables. Returns (has_solution, optimal, infeasible)."""
     import mosek
 
     with (open(log_file, 'a') if log_file else nullcontext()) as log, mosek.Env() as env, env.Task() as task:
@@ -261,36 +251,39 @@ def _solve_mosek(model, *, threads, seconds, log_file, verbose):
         if stream:
             task.solutionsummary(mosek.streamtype.msg)
         if not task.solutiondef(mosek.soltype.itg):
-            return False, False
+            return False, False, False
         status = task.getsolsta(mosek.soltype.itg)
         optimal = status == mosek.solsta.integer_optimal
         if not (optimal or status == mosek.solsta.prim_feas):
-            return False, False
+            infeasible = task.getprosta(mosek.soltype.itg) in (
+                mosek.prosta.prim_infeas, mosek.prosta.prim_infeas_or_unbounded)
+            return False, False, infeasible
         names = [task.getvarname(index) for index in range(task.getnumvar())]
         values = dict(zip(names, task.getxx(mosek.soltype.itg)))
     for var in model.variables():
         if var.name in values:
             var.varValue = values[var.name]
-    return True, optimal
+    return True, optimal, False
 
 
 def _solve_once(model, decode, endpoint_choices, solver, *, seconds, deadline, threads,
-                log_file, verbose, pool_solutions, cutoff=None, score_fn=None):
+                log_file, verbose, pool_solutions, score_fn=None):
     import pulp
 
     if solver == 'gurobi':
         return _solve_gurobi(model, decode, endpoint_choices, threads=threads, seconds=seconds,
                              log_file=log_file, verbose=verbose, pool_solutions=pool_solutions,
-                             cutoff=cutoff, score_fn=score_fn)
+                             score_fn=score_fn)
     if solver == 'mosek':
-        has_solution, optimal = _solve_mosek(model, threads=threads, seconds=seconds,
-                                             log_file=log_file, verbose=verbose)
+        has_solution, optimal, infeasible = _solve_mosek(model, threads=threads, seconds=seconds,
+                                                         log_file=log_file, verbose=verbose)
     else:
         result = _solve_cbc(model, seconds, threads, deadline)
         has_solution = _cbc_has_solution(model, result)
         optimal = _cbc_is_optimal(model, result)
+        infeasible = _cbc_is_infeasible(result)
     if not has_solution:
-        return _EndpointResult([], None, False)
+        return _EndpointResult([], None, False, infeasible)
     return _EndpointResult([decode()], pulp.value(model.objective), optimal)
 
 
@@ -333,10 +326,54 @@ def _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, d
     return _EndpointResult(incumbents, secondary.objective, secondary.optimal)
 
 
+def _limit_objective(model, limit, whole, name):
+    """Constrain the current objective to at most `limit`.
+
+    Whole-number counts give whole-number fits, so a half-unit margin is exact and leaves no room for solver rounding.
+    """
+    model += model.objective <= (math.floor(limit + 1e-5) + 0.5 if whole else limit + 1e-7), name
+
+
+def _canonical_solution(model, result, ranks, n, whole, solve, deadline, solver):
+    """Choose one of the solutions tied at the proved optimum, the same one for every solver, thread count and seed.
+
+    Keep the objective at its optimum. Then, from timestep 2 on, minimize (n + 1) * left + right and fix that
+    timestep before moving to the next: the lowest left segment wins, then the lowest right segment.
+    """
+    from pulp import PulpSolverError
+
+    incumbent = result.candidates[0]
+    _limit_objective(model, result.objective, whole, 'canonical_primary_objective')
+    for t, rank in ranks:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            problem = 'ran out of time'
+        else:
+            model.setObjective(rank)
+            try:
+                step = solve(remaining)
+            except PulpSolverError:
+                problem = 'failed'
+            else:
+                problem = None if step.optimal else 'did not finish'
+        if problem:
+            LOGGER.warning('%s tie-break %s; returning the last sequence found, which may differ between runs.',
+                           solver.upper(), problem)
+            break
+        incumbent = step.candidates[0]
+        left, right = incumbent[t - 1][:2]
+        model += rank == (n + 1) * left + right, f'canonical_prefix_{t}'
+    return incumbent
+
+
 def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver, *, threads=8,
-                         log_file=None, verbose=False, max_time=900, read_paths=None,
+                         log_file=None, verbose=False, max_time=DEFAULT_MAX_TIME, read_paths=None,
                          pool_solutions=1, min_lp_bound=None, score_fn=None):
-    """Fit full-count observations, then optionally optimize read support on tied fits."""
+    """Fit full-count observations, then break ties: by read support if given, then by the canonical rule.
+
+    min_lp_bound is the largest acceptable fit per BFB subsequence. Returns ([], None) if nothing fits within it.
+    max_time is in seconds and covers every solve of this reconstruction.
+    """
     paths = normalize_read_paths(read_paths, len(cn))
     steps = endpoint_timesteps(cn, left, right, multiplicity)
     LOGGER.info('ILP timesteps: %d. Unsupported foldback penalty: %g per copy.',
@@ -345,28 +382,35 @@ def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver, *, th
     endpoint_choices = {var.name for var in start.values()} | {var.name for var in end.values()}
     deadline = None if max_time is None else time.monotonic() + max_time
 
-    def solve(seconds, *, cutoff=None, score_fn=None):
+    def solve(seconds, *, score_fn=None):
         return _solve_once(
             model, decode, endpoint_choices, solver, seconds=seconds, deadline=deadline, threads=threads,
-            log_file=log_file, verbose=verbose, pool_solutions=pool_solutions, cutoff=cutoff, score_fn=score_fn)
+            log_file=log_file, verbose=verbose, pool_solutions=pool_solutions, score_fn=score_fn)
 
-    # Users supply a bound per BFB subsequence. The model fits full counts.
-    cutoff = None if min_lp_bound is None else min_lp_bound * multiplicity
-    primary = solve(max_time, cutoff=cutoff, score_fn=score_fn)
-    if primary.cutoff_hit:
-        return [], None
+    whole = all(float(count).is_integer() for count in (*cn, *left, *right))
+    if min_lp_bound is not None:
+        # Users supply a bound per BFB subsequence. The model fits full counts.
+        _limit_objective(model, min_lp_bound * multiplicity, whole, 'fit_limit')
+    primary = solve(max_time, score_fn=score_fn)
     if not primary.candidates:
-        raise RuntimeError(f'{solver.upper()} did not return a feasible integer BFB solution')
+        if min_lp_bound is None:
+            raise RuntimeError(f'{solver.upper()} did not return a feasible integer BFB solution')
+        if primary.infeasible:
+            LOGGER.info('No BFB sequence fits within the limit of %g per copy.', min_lp_bound)
+        else:
+            LOGGER.warning('%s stopped before finding a BFB sequence within the fit limit of %g per copy or ruling one '
+                           'out; returning none.', solver.upper(), min_lp_bound)
+        return [], None
 
     result = primary
     if not primary.optimal:
-        LOGGER.warning('%s did not prove the ILP objective optimal; using the best feasible sequence.',
-                       solver.upper())
+        LOGGER.warning('%s did not prove the ILP objective optimal; using the best feasible sequence, '
+                       'which may differ between runs.', solver.upper())
     elif paths:
         result = _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, deadline)
 
     candidates = result.candidates
-    if solver == 'cbc' and result.optimal:
-        candidates = [_canonical_cbc_solution(model, model.objective, result.objective,
-                                              ranks, decode, deadline, threads)]
+    # A Gurobi solution pool (--multiple) returns the tied sequences themselves.
+    if result.optimal and (pool_solutions == 1 or solver != 'gurobi'):
+        candidates = [_canonical_solution(model, result, ranks, len(cn), whole and not paths, solve, deadline, solver)]
     return [_build_bfb_string(schedule) for schedule in candidates], primary.objective
