@@ -1,19 +1,15 @@
-import itertools
+import random
 import types
 import unittest
 from unittest.mock import patch
 
 import pulp
 from bfbarchitect import endpoint
-from bfbarchitect.endpoint import reconstruct_endpoint
+from bfbarchitect.endpoint import endpoint_timesteps, reconstruct_endpoint
+from bfbarchitect.read_paths import ReadPath
+from enumerate_bfb import best_sequences, intervals, random_problem
 
 SOLVERS = ('gurobi', 'mosek', 'cbc')
-
-
-def intervals(sequence):
-    """The (left, right) segments of each timestep. Consecutive timesteps have opposite signs."""
-    blocks = [[abs(s) for s in block] for _, block in itertools.groupby(sequence, key=lambda s: s > 0)]
-    return [(min(block), max(block)) for block in blocks]
 
 
 class EndpointTests(unittest.TestCase):
@@ -77,6 +73,37 @@ class EndpointTests(unittest.TestCase):
                         self.assertEqual(strings, [expected])
                         self.assertAlmostEqual(objective, best)
 
+    def test_every_solver_matches_a_list_of_every_sequence(self):
+        rng, tied, cases = random.Random(105), 0, []
+        while len(cases) < 40:
+            problem = random_problem(rng, max_segments=3)
+            steps = endpoint_timesteps(*problem[:3], problem[4])
+            if steps <= 6:
+                best, expected = best_sequences(*problem, steps)
+                tied += len(expected) > 1
+                cases.append((problem, best, expected[0]))
+        self.assertGreater(tied, 5)
+        for solver in SOLVERS:
+            for (cn, left, right, direction, multiplicity), best, expected in cases:
+                with self.subTest(solver=solver, cn=cn, left=left, right=right, direction=direction,
+                                  multiplicity=multiplicity):
+                    strings, objective = self.solve(solver, cn, left, right, multiplicity, direction=direction)
+                    self.assertEqual(strings, [expected])
+                    self.assertAlmostEqual(objective, best)
+
+    def test_solutions_that_break_constraints_are_solved_again(self):
+        # With presolve, MOSEK 11.2.2 sets end_2_1 = end_2_2 = 0.5 in the first two, and Gurobi 13.0.2 and 14.0.0
+        # break a foldback constraint by 0.5 in the last. Both call these solutions optimal.
+        read = [ReadPath((-2, -1, 1, -1, 1, -1), 5)]
+        for cn, right, multiplicity, paths, expected, best in (
+                ([5, 3], [0, 0], 2, None, [-2, -1, 1], 8), ([2, 3], [1, 2], 2, None, [-2, -1, 1], 9),
+                ([5, 6], [1, 0], 1, read, [-2, -1, 1, -1, 1, 2, -2, -1, 1, 2], 11)):
+            for solver in ('gurobi', 'mosek'):
+                with self.subTest(solver=solver, cn=cn):
+                    strings, objective = self.solve(solver, cn, [0, 0], right, multiplicity, direction=-2, read_paths=paths)
+                    self.assertEqual(strings, [expected])
+                    self.assertAlmostEqual(objective, best)
+
     def test_unfinished_tiebreak_keeps_the_best_fit_and_warns(self):
         solve_once, calls = endpoint._solve_once, []
 
@@ -100,7 +127,9 @@ class EndpointTests(unittest.TestCase):
             with self.subTest(solver=solver):
                 free = self.solve(solver, cn, left, right, 2, direction=-3)
                 self.assertAlmostEqual(free[1], 4.0)
-                self.assertEqual(self.solve(solver, cn, left, right, 2, direction=-3, min_lp_bound=2), free)
+                strings, objective = self.solve(solver, cn, left, right, 2, direction=-3, min_lp_bound=2)
+                self.assertEqual(strings, free[0])
+                self.assertAlmostEqual(objective, free[1])
                 with patch.object(endpoint.LOGGER, 'warning') as warning:
                     self.assertEqual(
                         self.solve(solver, cn, left, right, 2, direction=-3, min_lp_bound=1.9), ([], None))

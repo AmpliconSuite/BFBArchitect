@@ -177,6 +177,20 @@ class SolverSelectionTests(unittest.TestCase):
                                         silent=True, max_time=max_time)
                     self.assertEqual(endpoint.call_args.kwargs["max_time"], max_time)
 
+    def test_fallback_solver_gets_only_the_remaining_time(self):
+        failure = RuntimeError("Gurobi license unavailable")
+        for elapsed, expected in ((8, [10, 2]), (11, [10])):
+            with self.subTest(elapsed=elapsed), \
+                    patch.object(bfb.time, "monotonic", side_effect=[100, 100 + elapsed]), \
+                    patch.object(bfb, "_detect_non_gurobi_solver", return_value="cbc"), \
+                    patch.object(bfb, "reconstruct_endpoint", side_effect=[failure, ([[1]], 0.0)]) as endpoint:
+                if len(expected) == 1:
+                    with self.assertRaises(RuntimeError):
+                        bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True, warn=False, max_time=10)
+                else:
+                    bfb._solve_bfb_ilp([1], [0], [0], 1, "gurobi", False, auto_solver=True, warn=False, max_time=10)
+                self.assertEqual([call.kwargs["max_time"] for call in endpoint.call_args_list], expected)
+
     def test_explicit_gurobi_cutoff_uses_endpoint_with_full_counts(self):
         with patch.object(bfb, "reconstruct_endpoint", return_value=([], None)) as endpoint:
             result = bfb._solve_bfb_ilp([6], [0], [3], 1, "gurobi", False,

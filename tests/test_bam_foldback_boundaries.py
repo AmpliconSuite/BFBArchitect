@@ -52,6 +52,13 @@ class BamFoldbackBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'inside a retained BFB segment'):
             self.run_preprocessing({SV('chr1',2500,'+','chr1',2500,'+'):5})
 
+    def test_read_path_mode_keeps_its_default_fit_limit_without_usable_reads(self):
+        svs = {SV('chr1', 1000, '-', 'chr1', 1000, '-'): 5}
+        for kwargs, expected in (({}, bfb._DEFAULT_LP_BOUND), ({'use_read_paths': True}, 25),
+                                 ({'use_read_paths': True, 'min_lp_bound': None}, None)):
+            with self.subTest(**kwargs), patch.object(bfb, 'read_paths_from_bam', return_value=[]):
+                self.assertEqual(self.run_preprocessing(svs, **kwargs).call_args.kwargs['min_lp_bound'], expected)
+
     def test_deletion_correction_requires_opt_in_and_preserves_foldbacks(self):
         svs = {
             SV('chr1', 1000, '-', 'chr1', 1000, '-'): 5,

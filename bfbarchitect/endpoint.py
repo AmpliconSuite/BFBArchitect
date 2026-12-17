@@ -26,6 +26,9 @@ else:
 UNSUPPORTED_FOLDBACK_COPY_PENALTY = 1.0
 DEFAULT_MAX_TIME = 900  # seconds for one reconstruction, all of its solves included
 LOGGER = logging.getLogger('BFBArchitect')
+# Gurobi 13-14 and MOSEK 11.2 can, rarely, call a solution optimal that breaks a constraint or sets a binary variable
+# to 0.5. Both report such violations themselves, and solving again without presolve avoids them.
+MAX_VIOLATION = 1e-4
 
 
 def _endpoint_model(cn_observed, left_observed, right_observed, direction, multiplicity, steps):
@@ -55,6 +58,12 @@ def _endpoint_model(cn_observed, left_observed, right_observed, direction, multi
         model += left[t] <= right[t]
     model += left[1] == 1
     model += right[1] == n
+    # Each timestep starts at the end where the previous one stopped. The witness and palindrome constraints below
+    # already imply this for whole solutions. Stating it rules out fractional ones, which speeds up every solver.
+    for t in times[1:]:
+        shared = end if orientation[t] else start
+        for i in segments:
+            model += shared[t, i] - shared[t - 1, i] == 0
 
     def guarded_equal(a, b, enabled):
         limit = (n - 1) * (1 - enabled)
@@ -204,10 +213,19 @@ def _solve_gurobi(model, decode, endpoint_choices, *, threads, seconds, log_file
             else:
                 LOGGER.info('  [incumbent] obj=%.4f score=%.4f', objective + offset, score)
 
-        if score_fn is not None:
-            native.optimize(callback)
-        else:
-            native.optimize()
+        def violated():
+            return native.SolCount and max(native.ConstrVio, native.BoundVio, native.IntVio) > MAX_VIOLATION
+
+        native.optimize(callback if score_fn is not None else None)
+        if violated():
+            if seconds is not None:
+                native.setParam('TimeLimit', max(0, seconds - native.Runtime))
+            native.setParam('Presolve', 0)
+            native.reset()
+            native.optimize(callback if score_fn is not None else None)
+            if violated():
+                LOGGER.warning('Gurobi returned a solution that breaks the constraints; ignoring it.')
+                return _EndpointResult([], None, False)
         optimal = native.Status == GRB.OPTIMAL
         if not native.SolCount:
             # The objective cannot be negative, so INF_OR_UNBD also means infeasible.
@@ -245,19 +263,30 @@ def _solve_mosek(model, *, threads, seconds, log_file, verbose):
         task.putintparam(mosek.iparam.num_threads, threads)
         task.putdouparam(mosek.dparam.mio_tol_rel_gap, 0.0)
         task.putdouparam(mosek.dparam.mio_tol_abs_gap, 0.0)
-        if seconds is not None:
-            task.putdouparam(mosek.dparam.optimizer_max_time, seconds)
-        task.optimize()
-        if stream:
-            task.solutionsummary(mosek.streamtype.msg)
-        if not task.solutiondef(mosek.soltype.itg):
+        for presolve in (mosek.presolvemode.free, mosek.presolvemode.off):
+            task.putintparam(mosek.iparam.presolve_use, presolve)
+            if seconds is not None:
+                task.putdouparam(mosek.dparam.optimizer_max_time, seconds)
+            task.optimize()
+            if stream:
+                task.solutionsummary(mosek.streamtype.msg)
+            if not task.solutiondef(mosek.soltype.itg):
+                return False, False, False
+            status = task.getsolsta(mosek.soltype.itg)
+            optimal = status == mosek.solsta.integer_optimal
+            if not (optimal or status == mosek.solsta.prim_feas):
+                infeasible = task.getprosta(mosek.soltype.itg) in (
+                    mosek.prosta.prim_infeas, mosek.prosta.prim_infeas_or_unbounded)
+                return False, False, infeasible
+            info = task.getsolutioninfo(mosek.soltype.itg)  # 1, 2, 5: constraint, bound and integer violations
+            if max(info[1], info[2], info[5]) <= MAX_VIOLATION:
+                break
+            task.deletesolution(mosek.soltype.itg)
+            if seconds is not None:
+                seconds = max(0, seconds - task.getdouinf(mosek.dinfitem.optimizer_time))
+        else:
+            LOGGER.warning('MOSEK returned a solution that breaks the constraints; ignoring it.')
             return False, False, False
-        status = task.getsolsta(mosek.soltype.itg)
-        optimal = status == mosek.solsta.integer_optimal
-        if not (optimal or status == mosek.solsta.prim_feas):
-            infeasible = task.getprosta(mosek.soltype.itg) in (
-                mosek.prosta.prim_infeas, mosek.prosta.prim_infeas_or_unbounded)
-            return False, False, infeasible
         names = [task.getvarname(index) for index in range(task.getnumvar())]
         values = dict(zip(names, task.getxx(mosek.soltype.itg)))
     for var in model.variables():
@@ -287,7 +316,7 @@ def _solve_once(model, decode, endpoint_choices, solver, *, seconds, deadline, t
     return _EndpointResult([decode()], pulp.value(model.objective), optimal)
 
 
-def _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, deadline):
+def _read_path_tiebreak(model, paths, start, end, orientation, primary, whole, solve, deadline):
     from pulp import PulpSolverError, lpSum
 
     def support(schedule):
@@ -312,14 +341,19 @@ def _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, d
         LOGGER.warning('Solver time budget exhausted while building read-path constraints.')
         return _EndpointResult(incumbents, primary.objective, False)
 
-    model += model.objective <= primary.objective + 1e-7, 'read_primary_objective'
+    _limit_objective(model, primary.objective, whole, 'read_primary_objective')
     model.setObjective(-lpSum(weighted))
     try:
         secondary = solve(remaining)
     except PulpSolverError:
         LOGGER.warning('Read-path tie-break failed; returning the best available incumbent.')
         return _EndpointResult(incumbents, None, False)
-    if secondary.candidates and support(secondary.candidates[0]) >= best_support:
+    if secondary.candidates and support(secondary.candidates[0]) < best_support:
+        # The solver missed a sequence it was given. Its objective must not steer the canonical tie-break.
+        LOGGER.warning('Read-path tie-break returned less read support than a known sequence; keeping that sequence, '
+                       'which may differ between runs.')
+        return _EndpointResult(incumbents, None, False)
+    if secondary.candidates:
         incumbents = secondary.candidates
     if not secondary.optimal:
         LOGGER.warning('Read-path tie-break did not prove optimality; returning the best available incumbent.')
@@ -407,7 +441,7 @@ def reconstruct_endpoint(cn, left, right, direction, multiplicity, solver, *, th
         LOGGER.warning('%s did not prove the ILP objective optimal; using the best feasible sequence, '
                        'which may differ between runs.', solver.upper())
     elif paths:
-        result = _read_path_tiebreak(model, paths, start, end, orientation, primary, solve, deadline)
+        result = _read_path_tiebreak(model, paths, start, end, orientation, primary, whole, solve, deadline)
 
     candidates = result.candidates
     # A Gurobi solution pool (--multiple) returns the tied sequences themselves.

@@ -27,6 +27,7 @@ else:  # run directly as a script from a source checkout
 
 BFB_OUTPUT_HEADER = f"#BFBArchitect {__version__}\n"
 _DEFAULT_LP_BOUND = object()
+_SEARCH_LP_BOUND = 25  # what _DEFAULT_LP_BOUND means with --multiple or read paths
 _GUROBI_MISSING_IMPORT = "gurobipy is not installed"
 _GUROBI_UNAVAILABLE_ERROR_CODES = {
     10009,  # NO_LICENSE
@@ -553,6 +554,8 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
                    min_lp_bound=_DEFAULT_LP_BOUND, auto_solver=False, warn=True, read_paths=None, *, multiplicity=1,
                    max_time=DEFAULT_MAX_TIME):
     logger = logging.getLogger('BFBArchitect')
+    deadline = None if max_time is None else time.monotonic() + max_time
+    seconds = max_time
 
     def _run(cur_solver):
         if multiple and cur_solver != 'gurobi' and warn:
@@ -562,13 +565,13 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
             )
         cutoff = min_lp_bound
         if cutoff is _DEFAULT_LP_BOUND:
-            cutoff = 25 if multiple or read_paths else None
+            cutoff = _SEARCH_LP_BOUND if multiple or read_paths else None
         native_log = str(Path(log_file).with_suffix('.gurobi.log')) if log_file and cur_solver == 'gurobi' else None
         return reconstruct_endpoint(
             cn, lf, rf, start_segment, multiplicity, cur_solver,
             threads=threads, log_file=native_log, verbose=verbose, read_paths=read_paths,
             pool_solutions=50 if multiple and cur_solver == 'gurobi' else 1,
-            min_lp_bound=cutoff, score_fn=score_fn, max_time=max_time,
+            min_lp_bound=cutoff, score_fn=score_fn, max_time=seconds,
         )
 
     current_solver = solver
@@ -584,6 +587,11 @@ def _solve_bfb_ilp(cn, lf, rf, start_segment, solver, multiple,
                 fallback_solver = 'cbc'
             else:
                 raise
+            if deadline is not None:
+                # The next solver gets only the time that is left.
+                seconds = deadline - time.monotonic()
+                if seconds <= 0:
+                    raise
 
             if warn:
                 logger.warning(
@@ -869,6 +877,8 @@ def reconstruct_bfb_from_bam(bam_fn, cns_fn, region, output_prefix, segmentation
             continue
         counts[boundaries.index(breakpoint)] += round(2*count/normal_cov)
     read_paths = read_paths_from_bam(bam_fn, segments, min_mapq=min_mapq) if use_read_paths else []
+    if use_read_paths and min_lp_bound is _DEFAULT_LP_BOUND:
+        min_lp_bound = _SEARCH_LP_BOUND  # read-path mode has this limit even when no usable reads are found
     solve_paths = _read_paths_for_solver(read_paths, len(segments), reverse_polarity)
     cn0, lf0, rf0 = cn[:], lf[:], rf[:]
     solve_cn, solve_lf, solve_rf = cn[:], lf[:], rf[:]
@@ -1103,6 +1113,27 @@ def _parse_region_string(region_str):
     start_str, end_str = rest.split('-')
     return (chrom, _parse_pos(start_str), _parse_pos(end_str))
 
+
+def _add_limit_options(parser):
+    """Add the fit and time limits, shared with the batch entry point."""
+    parser.add_argument("--min-lp-bound", type=float, default=_DEFAULT_LP_BOUND, dest='min_lp_bound',
+                        help="Report no BFB sequence if the best possible fit (ILP objective) per copy exceeds "
+                             "this value, with any solver. Multiple-candidate and read-path mode default to 25. "
+                             "Use 0 or a negative value to disable this limit.")
+    parser.add_argument("--max-time", type=float, default=DEFAULT_MAX_TIME, dest='max_time',
+                        help=f"Time limit in seconds for each region's ILP (default: {DEFAULT_MAX_TIME}). A solve that "
+                             "reaches it logs a warning and may differ between runs. "
+                             "Use 0 or a negative value for no limit.")
+
+
+def _normalize_limit_options(args):
+    """Turn 0 and negative limits into None, which disables them."""
+    if args.min_lp_bound is not _DEFAULT_LP_BOUND and args.min_lp_bound <= 0:
+        args.min_lp_bound = None
+    if args.max_time <= 0:
+        args.max_time = None
+
+
 def main():
     parser = argparse.ArgumentParser(description="BFBArchitect for detecting and reconstructing BFB sequences in an amplicon region.")
     parser.add_argument("--version", action="version", version=f"BFBArchitect {__version__}")
@@ -1131,24 +1162,14 @@ def main():
     parser.add_argument("-t", "--threads", type=int, default=8, help="Number of threads for the ILP solver (default: 8).")
     parser.add_argument("--centromere", help="Path to a BED file of centromere regions.", default=None)
     parser.add_argument("--verbose", help="Print all log messages to stdout in addition to the log file.", action='store_true')
-    parser.add_argument("--min-lp-bound", type=float, default=_DEFAULT_LP_BOUND, dest='min_lp_bound',
-                        help="Report no BFB sequence if the best possible fit (ILP objective) per copy exceeds "
-                             "this value, with any solver. Multiple-candidate and read-path mode default to 25. "
-                             "Use 0 or a negative value to disable this limit.")
-    parser.add_argument("--max-time", type=float, default=DEFAULT_MAX_TIME, dest='max_time',
-                        help=f"Time limit in seconds for each region's ILP (default: {DEFAULT_MAX_TIME}). A solve that "
-                             "reaches it logs a warning and may differ between runs. "
-                             "Use 0 or a negative value for no limit.")
+    _add_limit_options(parser)
     parser.add_argument("--max-graph-segments",
                         type=int, default=100, dest='max_graph_segments',
                         help="Maximum number of graph segments allowed per graph-mode region "
                              "(default: 100). Use 0 or a negative value "
                              "to disable this cutoff.")
     args = parser.parse_args()
-    if args.min_lp_bound is not _DEFAULT_LP_BOUND and args.min_lp_bound <= 0:
-        args.min_lp_bound = None
-    if args.max_time <= 0:
-        args.max_time = None
+    _normalize_limit_options(args)
     if args.max_graph_segments is not None and args.max_graph_segments <= 0:
         args.max_graph_segments = None
     try:

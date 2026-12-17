@@ -184,7 +184,7 @@ reconstructions tie on their copy-number and foldback fit.
 BFBArchitect.py --bam sample.bam --cns sample.cns --region chr11:100000000-103000000 --output_prefix sample --path-constraints
 ```
 
-`BFBArchitect-batch` accepts the same flag.
+`BFBArchitect-batch` accepts the same flag, as well as `--min-lp-bound` and `--max-time`.
 
 ### Output
 - graph.txt: A text file describing the segment and structural variant information of a breakpoint graph constructed from the amplicon region. 

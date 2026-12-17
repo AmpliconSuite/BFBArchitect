@@ -65,7 +65,14 @@ def _cbc_has_solution(model, result):
 
 def _cbc_is_optimal(model, result):
     if hasattr(result, 'has_solution'):
-        return result.has_solution and result.status.name == 'Optimal'
+        if not result.has_solution:
+            return False
+        if result.status.name != 'GapLimit' or getattr(result, 'best_bound', None) is None:
+            return result.status.name == 'Optimal'
+        # Both gaps are set to 0, so CBC also stops "within gap tolerance" when rounding puts its bound just past a
+        # proved optimum. Check that the gap is closed. CBC logs the bound to three decimals, without the constant
+        # part of the objective, because PuLP's MPS files do not carry it.
+        return abs(model.objective.value() - model.objective.constant - result.best_bound) <= 1e-3
     # Old PuLP can report status=Optimal for a time-limited integer incumbent.
     return result == 1 and model.sol_status == 1
 
